@@ -10,6 +10,8 @@ enum TransferEvent: Sendable {
     case fileCompleted(Int)
     case destination(URL)
     case warning(String)
+    /// Un fichier a été coupé : Fil attend un peu puis le reprend de lui-même, sans faire échouer le transfert.
+    case reconnecting
 }
 
 /// Remontée des événements d'un transfert. Les octets sont limités à dix mises à jour par seconde.
@@ -71,10 +73,12 @@ enum TransferRunner {
 
     // MARK: Téléchargement
 
-    static func download(_ file: RemoteFile, into folder: URL, via provider: any RemoteFileProvider, ledger: TransferLedger, report: TransferReport) async throws {
+    static func download(_ file: RemoteFile, into folder: URL, via provider: any RemoteFileProvider, ledger: TransferLedger, report: TransferReport, retries: [Duration] = []) async throws {
         guard file.isDirectory else {
             report(.planned(bytes: file.byteCount ?? 0, files: 1))
-            let final = try await downloadFile(file, into: folder, via: provider, ledger: ledger, progress: FileProgress(report: report))
+            let final = try await persisting(retries, report: report) {
+                try await downloadFile(file, into: folder, via: provider, ledger: ledger, progress: FileProgress(report: report))
+            }
             report(.destination(final))
             return
         }
@@ -116,7 +120,9 @@ enum TransferRunner {
         let folders = remaining.map { localFolder(for: $0.path) }
         try await forEach(remaining, width: provider.parallelFiles) { index, child in
             let progress = FileProgress(report: report, tally: tally, slot: index)
-            let final = try await downloadFile(child, into: folders[index], via: provider, ledger: ledger, progress: progress)
+            let final = try await persisting(retries, report: report) {
+                try await downloadFile(child, into: folders[index], via: provider, ledger: ledger, progress: progress)
+            }
             report.settle(tally.settle(index, LocalFile.size(of: final) ?? child.byteCount ?? 0))
             report(.fileCompleted(ledger.completedCount))
         }
@@ -186,13 +192,15 @@ enum TransferRunner {
 
     // MARK: Envoi
 
-    static func upload(_ source: URL, into directory: RemotePath, via provider: any RemoteFileProvider, ledger: TransferLedger, report: TransferReport) async throws {
+    static func upload(_ source: URL, into directory: RemotePath, via provider: any RemoteFileProvider, ledger: TransferLedger, report: TransferReport, retries: [Duration] = []) async throws {
         let isFolder = (try source.resourceValues(forKeys: [.isDirectoryKey])).isDirectory ?? false
         let destination = directory.appending(LocalNaming.remoteName(for: source))
         guard isFolder else {
             let size = LocalFile.size(of: source) ?? 0
             report(.planned(bytes: size, files: 1))
-            try await uploadFile(source, to: destination, via: provider, ledger: ledger, progress: FileProgress(report: report))
+            try await persisting(retries, report: report) {
+                try await uploadFile(source, to: destination, via: provider, ledger: ledger, progress: FileProgress(report: report))
+            }
             return
         }
 
@@ -214,7 +222,9 @@ enum TransferRunner {
         let remaining = files.filter { !ledger.isDone(destination.appending($0.relative).value) }
         try await forEach(remaining, width: provider.parallelFiles) { index, file in
             let progress = FileProgress(report: report, tally: tally, slot: index)
-            try await uploadFile(file.url, to: destination.appending(file.relative), via: provider, ledger: ledger, progress: progress)
+            try await persisting(retries, report: report) {
+                try await uploadFile(file.url, to: destination.appending(file.relative), via: provider, ledger: ledger, progress: progress)
+            }
             report.settle(tally.settle(index, file.size))
             report(.fileCompleted(ledger.completedCount))
         }
@@ -290,6 +300,34 @@ enum TransferRunner {
         } catch {
             if error is CancellationError || (error as? ProviderError)?.isInterruption == true { throw error }
             return nil
+        }
+    }
+
+    // MARK: Coupures passagères
+
+    /// Essais espacés après une coupure, avant de déclarer l'échec. Sur un dossier de milliers de fichiers,
+    /// un serveur qui se tait une fois trente secondes ne doit pas arrêter tout le reste.
+    static let standardRetries: [Duration] = [.seconds(5), .seconds(15), .seconds(30), .seconds(60)]
+
+    /// Coupure dont on se remet en reprenant le fichier depuis son partiel. Une limite de connexions
+    /// n'en fait pas partie : `forEach` la règle en retirant un ouvrier.
+    static func isTransient(_ error: Error) -> Bool {
+        if (error as? ProviderError) == .connectionLimit { return false }
+        return TransferQueue.isInterruption(error)
+    }
+
+    /// Mène `body` à terme malgré des coupures passagères : après chacune, attend le délai suivant de `delays`
+    /// puis recommence. Le registre garde le partiel, donc l'essai suivant reprend où le précédent s'est arrêté.
+    private static func persisting<Result>(_ delays: [Duration], report: TransferReport, _ body: () async throws -> Result) async throws -> Result {
+        var waits = delays[...]
+        while true {
+            do {
+                return try await body()
+            } catch {
+                guard !Task.isCancelled, isTransient(error), let wait = waits.popFirst() else { throw error }
+                report(.reconnecting)
+                try await Task.sleep(for: wait)
+            }
         }
     }
 

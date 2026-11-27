@@ -96,7 +96,7 @@ final class TransferActivityTests: XCTestCase {
         let files = Dictionary(uniqueKeysWithValues: (1...4).map { ("/f\($0).txt", "abc") })
         let provider = MockProvider(files: files)
         await provider.set(chunkDelay: .milliseconds(2))
-        let queue = TransferQueue(maxConcurrent: 1)
+        let queue = TransferQueue(maxConcurrent: 1, retryDelays: [])
         let recorder = Recorder()
         queue.activity = recorder
 
@@ -111,7 +111,7 @@ final class TransferActivityTests: XCTestCase {
     func testRetryStartsANewBatchAboutItselfOnly() async throws {
         let provider = MockProvider(files: ["/a.txt": "abc"])
         await provider.set(transferError: ProviderError.connectionLost)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let recorder = Recorder()
         queue.activity = recorder
 
@@ -129,7 +129,7 @@ final class TransferActivityTests: XCTestCase {
     func testCancellingWhatWaitedSaysNothing() async throws {
         let provider = MockProvider(files: ["/lent.bin": String(repeating: "x", count: 400)])
         await provider.set(chunkDelay: .milliseconds(5))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let recorder = Recorder()
         queue.activity = recorder
 
@@ -143,7 +143,7 @@ final class TransferActivityTests: XCTestCase {
     func testProgressKeepsTheTransferAlive() async throws {
         let provider = MockProvider(files: ["/lent.bin": String(repeating: "x", count: 200)])
         await provider.set(chunkDelay: .milliseconds(5))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.download(try await provider.list(.root), via: provider, into: folder)
         await waitUntil("octets reçus") { (queue.items.first?.transferredBytes ?? 0) > 0 }

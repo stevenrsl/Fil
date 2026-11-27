@@ -17,6 +17,8 @@ protocol TransferActivity: AnyObject {
 final class TransferQueue {
     private(set) var items: [TransferItem] = []
     let maxConcurrent: Int
+    /// Attentes entre les essais d'un fichier coupé, avant de faire échouer le transfert. Vide : échec à la première coupure.
+    let retryDelays: [Duration]
     @ObservationIgnored weak var activity: (any TransferActivity)?
 
     /// Transferts lancés depuis que la file s'est mise en route : ce dont parle la notification de fin.
@@ -45,8 +47,9 @@ final class TransferQueue {
         var isPromised = false
     }
 
-    init(maxConcurrent: Int = 2) {
+    init(maxConcurrent: Int = 2, retryDelays: [Duration] = TransferRunner.standardRetries) {
         self.maxConcurrent = maxConcurrent
+        self.retryDelays = retryDelays
     }
 
     var activeCount: Int { items.filter(\.isActive).count }
@@ -144,6 +147,7 @@ final class TransferQueue {
         items[index].resumedFrom = nil
         items[index].resumeNote = nil
         items[index].notice = nil
+        items[index].reconnecting = false
         items[index].lastProgressAt = nil
         if items[index].direction == .download, case .remote(_, let folder) = jobs[id]?.source {
             items[index].localURL = folder
@@ -242,15 +246,16 @@ final class TransferQueue {
         let report = TransferReport { [weak self] event in
             Task { @MainActor in self?.apply(event, to: id) }
         }
+        let retries = retryDelays
         tasks[id] = Task { [weak self] in
             let outcome: TransferItem.State
             var resumable = false
             do {
                 switch job.source {
                 case .remote(let file, let folder):
-                    try await TransferRunner.download(file, into: folder, via: job.provider, ledger: job.ledger, report: report)
+                    try await TransferRunner.download(file, into: folder, via: job.provider, ledger: job.ledger, report: report, retries: retries)
                 case .local(let url, let directory):
-                    try await TransferRunner.upload(url, into: directory, via: job.provider, ledger: job.ledger, report: report)
+                    try await TransferRunner.upload(url, into: directory, via: job.provider, ledger: job.ledger, report: report, retries: retries)
                 }
                 outcome = .done
             } catch is CancellationError {
@@ -346,7 +351,10 @@ final class TransferQueue {
 
     private func apply(_ event: TransferEvent, to id: UUID) {
         guard let index = items.firstIndex(where: { $0.id == id }), items[index].isActive else { return }
-        if event.isProgress(comparedTo: items[index]) { items[index].lastProgressAt = .now }
+        if event.isProgress(comparedTo: items[index]) {
+            items[index].lastProgressAt = .now
+            items[index].reconnecting = false
+        }
         switch event {
         case .inventory(let files):
             items[index].fileCount = files
@@ -366,6 +374,8 @@ final class TransferQueue {
             items[index].localURL = url
         case .warning(let text):
             items[index].notice = text
+        case .reconnecting:
+            items[index].reconnecting = true
         }
     }
 }
@@ -377,7 +387,7 @@ private extension TransferEvent {
         case .bytes(let bytes), .resumed(let bytes): bytes > item.transferredBytes
         case .fileCompleted(let count): count > item.completedFiles
         case .inventory, .planned: true
-        case .destination, .warning: false
+        case .destination, .warning, .reconnecting: false
         }
     }
 }

@@ -367,3 +367,9 @@
 
 **Pourquoi.** Sur macOS, `TableRow.itemProvider` comme `.draggable` chargent le fichier de façon synchrone au début du glisser, sur le fil principal (`NSItemProvider.loadURLSynchronously`, vu dans un rapport de blocage) : le téléchargement attendait ce même fil, et Fil gelait sans fin. Seule la promesse d'AppKit attend le dépôt sans rien bloquer.
 
+
+## 2026-11-28 · Une coupure sur un fichier est reprise par Fil avant de faire échouer le transfert
+
+**Décision.** Quand un fichier d'un transfert est coupé (délai dépassé, connexion perdue, fichier incomplet), [`TransferRunner`](../Sources/Fil/Transfer/TransferRunner.swift) attend puis le reprend depuis son partiel, jusqu'à quatre fois (5 s, 15 s, 30 s, 60 s : `TransferRunner.standardRetries`), au lieu de faire échouer tout le transfert. Les autres fichiers du dossier continuent pendant ce temps. Un refus du serveur (droits, authentification, espace) n'est jamais réessayé ; une limite de connexions reste réglée en retirant un ouvrier. Pendant l'attente, la ligne dit « connexion coupée, Fil reprend dans un instant » ([`TransferItem.reconnecting`](../Sources/Fil/Model/TransferItem.swift)). Les délais passent par [`TransferQueue(retryDelays:)`](../Sources/Fil/Transfer/TransferQueue.swift) ; les tests du chemin manuel « Réessayer » les mettent à vide.
+
+**Pourquoi.** Le 2026-11-27, un dossier kDrive (WebDAV) a échoué après 1 329 fichiers : une seule requête restée muette 30 s (`timeoutIntervalForRequest`) arrêtait tout, et il fallait être devant l'écran pour cliquer « Réessayer ». À 3 h du matin, on lance et on part.

@@ -28,7 +28,7 @@ final class TransferRestartTests: XCTestCase {
         let text = String(repeating: "0123456789", count: 10)
         let provider = MockProvider(files: ["/big.bin": text])
         await provider.set(chunkDelay: .milliseconds(2))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)
@@ -60,7 +60,7 @@ final class TransferRestartTests: XCTestCase {
         let text = String(repeating: "abcdefghij", count: 10)
         let provider = MockProvider(files: ["/site/index.html": "ancienne version"])
         await provider.set(chunkDelay: .milliseconds(2))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let source = folder.appendingPathComponent("index.html")
         try text.write(to: source, atomically: true, encoding: .utf8)
 
@@ -82,7 +82,7 @@ final class TransferRestartTests: XCTestCase {
     func testRestartDoesNothingForATransferThatMoves() async throws {
         let provider = MockProvider(files: ["/big.bin": String(repeating: "x", count: 50)])
         await provider.set(chunkDelay: .milliseconds(5))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
         queue.download([file], via: provider, into: folder)
         await waitUntil("en cours") { queue.items.first?.state == .running }
@@ -96,7 +96,7 @@ final class TransferRestartTests: XCTestCase {
     func testCancellingDuringARestartAbandonsTheTransfer() async throws {
         let provider = MockProvider(files: ["/big.bin": String(repeating: "x", count: 50)])
         await provider.set(chunkDelay: .seconds(60))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
         queue.download([file], via: provider, into: folder)
         await waitUntil("en cours") { queue.items.first?.state == .running }
@@ -113,7 +113,7 @@ final class TransferRestartTests: XCTestCase {
     func testAnotherApplicationsPromiseIsNeverRestarted() async throws {
         let provider = MockProvider(files: ["/big.bin": String(repeating: "x", count: 50)])
         await provider.set(chunkDelay: .seconds(60))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
         queue.download(file, via: provider, into: folder) { _ in }
         await waitUntil("en cours") { queue.items.first?.state == .running }
@@ -126,7 +126,7 @@ final class TransferRestartTests: XCTestCase {
     func testRenamingAFileBeingTransferredIsRefused() async throws {
         let provider = MockProvider(files: ["/docs/gros.bin": String(repeating: "x", count: 50), "/docs/autre.txt": "a", "/ailleurs/x.txt": "a"])
         await provider.set(chunkDelay: .seconds(60))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let browser = BrowserModel(connection: provider.connection, provider: provider, home: RemotePath("/docs"), transfers: queue) { self.folder }
         let big = try await provider.list(RemotePath("/docs")).first { $0.name == "gros.bin" }!
         let other = try await provider.list(RemotePath("/docs")).first { $0.name == "autre.txt" }!
@@ -148,7 +148,7 @@ final class TransferRestartTests: XCTestCase {
         let busy = MockProvider(connection: RemoteConnection(name: "A", host: "a.test"), files: ["/docs/gros.bin": String(repeating: "x", count: 50)])
         let idle = MockProvider(connection: RemoteConnection(name: "B", host: "b.test"), files: ["/docs/gros.bin": "x"])
         await busy.set(chunkDelay: .seconds(60))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let browser = BrowserModel(connection: idle.connection, provider: idle, home: RemotePath("/docs"), transfers: queue) { self.folder }
         let file = try await busy.list(RemotePath("/docs"))[0]
         queue.download([file], via: busy, into: folder)
@@ -164,7 +164,7 @@ final class TransferRestartTests: XCTestCase {
     func testDownloadRestartsWhenTheRemoteFileWasRewrittenAtTheSameSize() async throws {
         let provider = MockProvider(files: ["/journal.log": String(repeating: "a", count: 100)])
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)
@@ -184,7 +184,7 @@ final class TransferRestartTests: XCTestCase {
         let text = String(repeating: "0123456789", count: 10)
         let provider = MockProvider(files: ["/big.bin": text])
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
         XCTAssertNotNil(file.modifiedAt)
 

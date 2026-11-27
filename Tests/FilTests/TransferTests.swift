@@ -125,7 +125,7 @@ final class TransferQueueTests: XCTestCase {
     func testFailureIsReadableAndRetryable() async throws {
         let provider = MockProvider(files: ["/a.txt": "abc"])
         await provider.set(transferError: ProviderError.connectionLost)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)

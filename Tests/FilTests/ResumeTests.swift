@@ -32,7 +32,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         let provider = MockProvider(files: ["/site/index.html": "ancienne version"])
         await provider.set(chunkDelay: .milliseconds(3))
         let text = String(repeating: "N", count: 80)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("index.html", text)], into: RemotePath("/site"), via: provider)
         await waitUntil("partiel en cours") { (await provider.contents[RemotePath("/site/index.html.filpart")]?.count ?? 0) > 0 }
@@ -51,7 +51,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testAnInterruptionLeavesTheOnlineVersionUntouched() async throws {
         let provider = MockProvider(files: ["/site/index.html": "ancienne version"])
         await provider.set(interruptAfter: 40)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("index.html", String(repeating: "x", count: 100))], into: RemotePath("/site"), via: provider)
         await waitUntil("échec") { self.isFailed(queue) }
@@ -69,7 +69,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         let provider = MockProvider(files: ["/site/index.html": "ancienne version"])
         let text = String(repeating: "abcdefghij", count: 10)
         await provider.set(interruptAfter: 40)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("index.html", text)], into: RemotePath("/site"), via: provider)
         await waitUntil("échec") { self.isFailed(queue) }
@@ -90,7 +90,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testResumeIsRefusedWhenTheSourceChangedBetweenAttempts() async throws {
         let provider = MockProvider(files: ["/site/index.html": "ancienne version"])
         await provider.set(interruptAfter: 40)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let url = try source("index.html", String(repeating: "A", count: 100))
 
         queue.upload([url], into: RemotePath("/site"), via: provider)
@@ -110,7 +110,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         // Un `.filpart` du même nom, déjà sur le serveur : Fil ne l'a pas écrit pendant cette session.
         let provider = MockProvider(files: ["/site/page.html.filpart": "RESTE D'UNE AUTRE VERSION"])
         let text = "contenu complet et neuf"
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("page.html", text)], into: RemotePath("/site"), via: provider)
         await waitUntil("terminé") { queue.items.first?.state == .done }
@@ -124,7 +124,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testAServerThatCannotResumeStartsOver() async throws {
         let provider = MockProvider(files: ["/site/a.txt": "o"], canResumeUploads: false)
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let text = String(repeating: "z", count: 90)
 
         queue.upload([try source("a.txt", text)], into: RemotePath("/site"), via: provider)
@@ -145,7 +145,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         await provider.set(chunkSize: 1 << 20)
         await provider.set(dropLastUploadedByte: true)
         let size = Int(TransferRunner.verificationThreshold) + 10
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let url = folder.appendingPathComponent("gros.bin")
         try Data(repeating: 0x61, count: size).write(to: url)
 
@@ -174,7 +174,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testServerThatRefusesRenamingFallsBackToDirectUpload() async throws {
         let provider = MockProvider(files: ["/depot/.keep": ""])
         await provider.set(refuseMove: true)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("a.txt", "premier")], into: RemotePath("/depot"), via: provider)
         await waitUntil("premier terminé") { queue.items.first?.state == .done }
@@ -199,7 +199,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testCancellingRemovesTheRemotePartial() async throws {
         let provider = MockProvider(files: ["/site/a.txt": "ancien"])
         await provider.set(chunkDelay: .milliseconds(5))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("a.txt", String(repeating: "q", count: 200))], into: RemotePath("/site"), via: provider)
         await waitUntil("partiel en cours") { (await provider.contents[RemotePath("/site/a.txt.filpart")]?.count ?? 0) > 0 }
@@ -213,7 +213,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testClearingAnAbandonedFailureRemovesItsPartials() async throws {
         let provider = MockProvider(files: ["/site/a.txt": "ancien", "/site/lourd.bin": String(repeating: "d", count: 80)])
         await provider.set(interruptAfter: 20)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("a.txt", String(repeating: "u", count: 60))], into: RemotePath("/site"), via: provider)
         await waitUntil("envoi en échec") { self.isFailed(queue) }
@@ -231,7 +231,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         let text = String(repeating: "0123456789", count: 10)
         let provider = MockProvider(files: ["/big.bin": text])
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)
@@ -250,7 +250,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testDownloadRestartsWhenTheRemoteFileChanged() async throws {
         let provider = MockProvider(files: ["/journal.log": String(repeating: "a", count: 100)])
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)
@@ -274,7 +274,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         ])
         // Seul le gros fichier atteint 50 octets : c'est lui qui est coupé.
         await provider.set(interruptAfter: 50)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let dir = try await provider.list(.root).first { $0.name == "dir" }!
 
         queue.download([dir], via: provider, into: folder)
@@ -299,7 +299,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
         try String(repeating: "g", count: 100).write(to: source.appendingPathComponent("gros.bin"), atomically: true, encoding: .utf8)
         try "deux".write(to: source.appendingPathComponent("c.txt"), atomically: true, encoding: .utf8)
         await provider.set(interruptAfter: 50)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([source], into: RemotePath("/site"), via: provider)
         await waitUntil("échec") { self.isFailed(queue) }
@@ -318,7 +318,7 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testEndOfSessionRemovesLocalPartials() async throws {
         let provider = MockProvider(files: ["/big.bin": String(repeating: "x", count: 100)])
         await provider.set(interruptAfter: 30)
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
         let file = try await provider.list(.root)[0]
 
         queue.download([file], via: provider, into: folder)
@@ -331,12 +331,87 @@ final class AtomicUploadAndResumeTests: XCTestCase {
     func testARefusalIsNotResumable() async throws {
         let provider = MockProvider(files: ["/site/a.txt": "ancien"])
         await provider.set(transferError: ProviderError.accessDenied("a.txt"))
-        let queue = TransferQueue()
+        let queue = TransferQueue(retryDelays: [])
 
         queue.upload([try source("a.txt", "neuf")], into: RemotePath("/site"), via: provider)
         await waitUntil("échec") { self.isFailed(queue) }
         XCTAssertNil(queue.items[0].resumeNote, "un refus du serveur n'est pas une coupure")
         await waitUntil("partiel effacé") { await provider.contents[RemotePath("/site/a.txt.filpart")] == nil }
+    }
+}
+
+/// Une coupure passagère sur un fichier ne fait plus échouer tout le transfert : Fil attend, puis reprend.
+@MainActor
+final class AutomaticRetryTests: XCTestCase {
+    private var folder: URL!
+
+    override func setUp() async throws { folder = try makeTemporaryFolder() }
+    override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+
+    func testACutFileResumesByItselfInsideAFolder() async throws {
+        let provider = MockProvider(files: [
+            "/dir/a.txt": String(repeating: "a", count: 10),
+            "/dir/b.bin": String(repeating: "b", count: 100),
+            "/dir/c.txt": String(repeating: "c", count: 10)
+        ])
+        await provider.set(interruptAfter: 50)
+        let queue = TransferQueue(retryDelays: [.milliseconds(10)])
+        let dir = try await provider.list(.root).first { $0.name == "dir" }!
+
+        queue.download([dir], via: provider, into: folder)
+        await waitUntil("dossier terminé") { queue.items.first?.state == .done }
+
+        let journal = await provider.journal
+        XCTAssertEqual(journal.filter { $0.contains("/dir/b.bin") }, ["download /dir/b.bin from 0", "download /dir/b.bin from 50"])
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("dir/b.bin"), encoding: .utf8), String(repeating: "b", count: 100))
+        XCTAssertEqual(queue.items[0].completedFiles, 3)
+        XCTAssertFalse(queue.items[0].reconnecting)
+    }
+
+    func testAnUploadCutOnceIsSentAgainByItself() async throws {
+        let provider = MockProvider(files: ["/site/.keep": ""])
+        await provider.set(interruptAfter: 20)
+        let queue = TransferQueue(retryDelays: [.milliseconds(10)])
+        let source = folder.appendingPathComponent("a.txt")
+        try String(repeating: "x", count: 60).write(to: source, atomically: true, encoding: .utf8)
+
+        queue.upload([source], into: RemotePath("/site"), via: provider)
+        await waitUntil("envoi terminé") { queue.items.first?.state == .done }
+        let stored = await provider.contents[RemotePath("/site/a.txt")]
+        XCTAssertEqual(stored.map { String(decoding: $0, as: UTF8.self) }, String(repeating: "x", count: 60))
+    }
+
+    func testAPersistentOutageFailsOnceTheAttemptsAreSpent() async throws {
+        let provider = MockProvider(files: ["/big.bin": String(repeating: "0", count: 100)])
+        await provider.set(transferError: ProviderError.timedOut)
+        let queue = TransferQueue(retryDelays: [.milliseconds(10), .milliseconds(10)])
+        let file = try await provider.list(.root)[0]
+
+        queue.download([file], via: provider, into: folder)
+        await waitUntil("échec") { if case .failed = queue.items.first?.state { true } else { false } }
+        let attempts = await provider.journal.filter { $0.hasPrefix("download /big.bin") }.count
+        XCTAssertEqual(attempts, 3, "un essai, puis un par délai")
+        XCTAssertNotNil(queue.items[0].resumeNote, "Réessayer reste possible")
+    }
+
+    func testARefusalIsNeverRetried() async throws {
+        let provider = MockProvider(files: ["/big.bin": "secret"])
+        await provider.set(transferError: ProviderError.accessDenied("big.bin"))
+        let queue = TransferQueue(retryDelays: [.milliseconds(10)])
+        let file = try await provider.list(.root)[0]
+
+        queue.download([file], via: provider, into: folder)
+        await waitUntil("échec") { if case .failed = queue.items.first?.state { true } else { false } }
+        let attempts = await provider.journal.filter { $0.hasPrefix("download /big.bin") }.count
+        XCTAssertEqual(attempts, 1)
+    }
+
+    func testTheRowSaysFilIsReconnecting() {
+        var item = TransferItem(direction: .download, name: "Salon", isFolder: true, connectionName: "kDrive", remotePath: RemotePath("/Salon"), localURL: URL(fileURLWithPath: "/tmp"), totalBytes: 100)
+        item.state = .running
+        item.startedAt = .now
+        item.reconnecting = true
+        XCTAssertTrue(item.phrase(now: .now).contains("Fil reprend dans un instant"))
     }
 }
 

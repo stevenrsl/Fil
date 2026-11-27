@@ -34,6 +34,8 @@ public struct TransferItem: Identifiable, Equatable, Sendable {
     public var resumedFrom: Int64?
     /// Ce que l'utilisateur doit savoir à la fin (envoi direct faute de renommage possible).
     public var notice: String?
+    /// Un fichier a été coupé et Fil le reprend de lui-même : ce n'est pas un blocage, c'est une attente.
+    public var reconnecting = false
     /// Après un échec : ce que « Réessayer » va reprendre.
     public var resumeNote: String?
     /// Dernier signe de vie : un octet, un fichier terminé, un inventaire. Sert à dire qu'un transfert n'avance plus.
@@ -111,6 +113,9 @@ public struct TransferItem: Identifiable, Equatable, Sendable {
                 parts.append(Format.bytes(transferredBytes))
             } else {
                 parts.append(direction == .download ? "Ouverture du fichier distant…" : "Ouverture du fichier…")
+            }
+            if reconnecting {
+                return parts.joined(separator: " · ") + " · connexion coupée, Fil reprend dans un instant"
             }
             if let still = stalledFor(now: now) {
                 // Le débit moyen et le temps restant mentiraient : on dit ce qui se passe.
