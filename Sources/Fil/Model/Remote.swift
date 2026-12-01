@@ -1,7 +1,7 @@
 import Foundation
 
 public enum RemoteProtocol: String, CaseIterable, Codable, Sendable, Identifiable {
-    case ftp, ftps, sftp, webdav, kdrive, protonDrive, mega
+    case ftp, ftps, sftp, webdav, kdrive, protonDrive, mega, googleDrive
 
     public var id: Self { self }
 
@@ -14,6 +14,7 @@ public enum RemoteProtocol: String, CaseIterable, Codable, Sendable, Identifiabl
         case .kdrive: "kDrive"
         case .protonDrive: "Proton Drive"
         case .mega: "MEGA"
+        case .googleDrive: "Google Drive"
         }
     }
 
@@ -27,6 +28,14 @@ public enum RemoteProtocol: String, CaseIterable, Codable, Sendable, Identifiabl
         #endif
         #if os(iOS)
         case .mega: return "MEGA passe par MEGAcmd, l'outil officiel de MEGA, disponible sur macOS mais pas sur iPhone et iPad."
+        #endif
+        #if os(iOS)
+        case .googleDrive: return "Google Drive arrive sur iPhone et iPad plus tard : l'autorisation par la page de Google n'y est pas encore branchée."
+        #else
+        case .googleDrive:
+            return GoogleOAuthClient.configured == nil
+                ? "Cette copie de Fil a été construite sans identifiant client Google : Google Drive n'y est pas disponible."
+                : nil
         #endif
         #if os(iOS)
         // FTP passe par la libcurl de macOS et SFTP par /usr/bin/ssh : ni l'une ni l'autre n'existe sur iOS.
@@ -50,15 +59,18 @@ public enum RemoteProtocol: String, CaseIterable, Codable, Sendable, Identifiabl
     /// Les WebDAV passent l'adresse à la racine WebDAV ; les autres partent du dossier personnel.
     public var pathIsRoot: Bool { self == .webdav || self == .kdrive }
 
-    /// Faux pour les comptes en ligne joints par leur outil officiel (Proton Drive, MEGA) : ni adresse ni port à saisir.
-    public var hasServerAddress: Bool { self != .protonDrive && self != .mega }
+    /// Faux pour les comptes en ligne (Proton Drive, MEGA, Google Drive) : ni adresse ni port à saisir.
+    public var hasServerAddress: Bool { self != .protonDrive && self != .mega && self != .googleDrive }
+
+    /// Faux quand l'accès s'autorise ailleurs que dans Fil : dans le navigateur (Proton Drive, Google Drive).
+    public var asksPassword: Bool { self != .protonDrive && self != .googleDrive }
 
     public var defaultPort: Int {
         switch self {
         case .ftp, .ftps: 21
         case .sftp: 22
         case .webdav, .kdrive: 443
-        case .protonDrive, .mega: 0
+        case .protonDrive, .mega, .googleDrive: 0
         }
     }
 }

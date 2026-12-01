@@ -259,7 +259,8 @@ final class AppModel {
         guard let connection = selectedConnection, readiness.isReady, !phase.isConnecting else { return }
         if activeConnectionID != nil { leave() }
 
-        let typed = passwordDraft
+        // Proton Drive et Google Drive s'autorisent dans le navigateur : un mot de passe resté dans le champ n'a rien à faire au trousseau.
+        let typed = connection.protocol.asksPassword ? passwordDraft : ""
         if !typed.isEmpty {
             do {
                 try secrets.save(password: typed, for: connection.id, label: connection.name)
@@ -285,6 +286,8 @@ final class AppModel {
                 let home = try await provider.connect()
                 guard let self, case .connecting(let current) = self.phase, current.id == connection.id else { return }
                 self.oneTimeCodeRequestedFor = nil
+                // Google Drive garde lui-même, à la première autorisation, son accès dans le trousseau.
+                if self.secrets.hasPassword(for: connection.id) { self.savedPasswordIDs.insert(connection.id) }
                 #if os(macOS)
                 let finder = FinderMount.isSupported(connection.protocol) ? FinderAccess(volumes: self.volumes, password: password) : nil
                 self.browser = BrowserModel(connection: connection, provider: provider, home: home, transfers: self.transfers, edits: self.edits, finder: finder) { [weak self] in

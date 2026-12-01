@@ -51,6 +51,9 @@ struct ConnectingView: View {
                 ? "MEGAcmd démarre et charge ton espace. Si son serveur ne répond plus, Fil le relance de lui-même au bout de 20 secondes."
                 : "La première fois, Fil installe MEGAcmd, l'outil officiel de MEGA (environ 60 Mo), puis charge ton espace : compte une minute ou deux."
         }
+        if connection.protocol == .googleDrive {
+            return "Si la page de Google s'est ouverte, choisis le compte \(connection.username) et autorise l'accès : la page se ferme d'elle-même ensuite."
+        }
         if connection.protocol == .sftp {
             return "Si macOS demande l'accès au trousseau pour Fil, autorise-le : c'est ainsi que ssh reçoit le mot de passe."
         }

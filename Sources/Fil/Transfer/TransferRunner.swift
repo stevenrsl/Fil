@@ -241,7 +241,7 @@ enum TransferRunner {
         let size = LocalFile.size(of: source) ?? 0
         let modified = (try? source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? nil
         let connectionID = provider.connection.id
-        let direct = UploadPolicy.refusesRename(connectionID)
+        let direct = provider.uploadsAtomically || UploadPolicy.refusesRename(connectionID)
         let target = direct ? destination : destination.partialSibling
 
         var offset: Int64 = 0

@@ -19,7 +19,7 @@ public struct Readiness: Equatable, Sendable {
         }
         let host = connection.host.trimmingCharacters(in: .whitespacesAndNewlines)
         if !connection.protocol.hasServerAddress {
-            // Proton Drive et MEGA passent par leur outil officiel : pas d'hôte ni de port réseau à saisir.
+            // Proton Drive, MEGA et Google Drive sont des comptes en ligne : pas d'hôte ni de port réseau à saisir.
         } else if host.isEmpty {
             reasons.append(connection.protocol == .kdrive
                 ? "Ajoute l'identifiant de ton kDrive ou son adresse WebDAV."
@@ -35,6 +35,9 @@ public struct Readiness: Equatable, Sendable {
         }
         if connection.protocol == .mega, connection.username.trimmingCharacters(in: .whitespaces).isEmpty {
             reasons.append("Ajoute l'adresse e-mail de ton compte MEGA.")
+        }
+        if connection.protocol == .googleDrive, connection.username.trimmingCharacters(in: .whitespaces).isEmpty {
+            reasons.append("Ajoute l'adresse e-mail de ton compte Google.")
         }
         return Readiness(reasons: reasons)
     }

@@ -23,6 +23,9 @@ public protocol RemoteFileProvider: Sendable {
     /// `true` si `upload(resumingAt:)` sait compléter un fichier distant déjà entamé.
     /// Sinon, l'envoi repart de zéro et ne reçoit jamais de décalage.
     var canResumeUploads: Bool { get }
+    /// `true` si un envoi n'apparaît sur le serveur qu'une fois complet, et remplace sans perte le fichier
+    /// déjà là (Google Drive) : la file envoie alors sous le nom final, sans `.filpart` à renommer.
+    var uploadsAtomically: Bool { get }
     /// Ouvre la session et renvoie le dossier où commencer.
     func connect() async throws -> RemotePath
     func list(_ directory: RemotePath) async throws -> [RemoteFile]
@@ -45,6 +48,7 @@ public protocol RemoteFileProvider: Sendable {
 
 extension RemoteFileProvider {
     public var parallelFiles: Int { 1 }
+    public var uploadsAtomically: Bool { false }
 
     func download(_ file: RemoteFile, to destination: URL, progress: @escaping ProgressHandler) async throws {
         try await download(file, to: destination, resumingAt: 0, progress: progress)

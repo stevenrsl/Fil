@@ -25,7 +25,7 @@ struct ConnectionView: View {
                 PageTrail(text: "Fil")
             }
             Divider().overlay(Palette.hairline).padding(.top, 34)
-            Text("Ajoute un serveur FTP, SFTP, WebDAV, un kDrive ou ton Proton Drive pour commencer. Tu peux coller une adresse complète, comme sftp://moi@exemple.fr.")
+            Text("Ajoute un serveur FTP, SFTP, WebDAV, un kDrive, ou ton compte Proton Drive, MEGA ou Google Drive pour commencer. Tu peux coller une adresse complète, comme sftp://moi@exemple.fr.")
                 .font(TypeScale.body)
                 .foregroundStyle(Palette.inkSoft)
                 .padding(.top, Spacing.loose)
@@ -97,10 +97,27 @@ struct ConnectionView: View {
                 }
                 if connection.protocol != .protonDrive {
                     GridRow {
-                        fieldLabel(connection.protocol == .kdrive || connection.protocol == .mega ? "E-mail" : "Utilisateur")
+                        fieldLabel([.kdrive, .mega, .googleDrive].contains(connection.protocol) ? "E-mail" : "Utilisateur")
                         TextField(userPlaceholder(connection.protocol), text: binding(id, \.username, connection))
                             .textFieldStyle(FieldStyle())
                     }
+                }
+                if connection.protocol == .googleDrive {
+                    GridRow {
+                        fieldLabel("Accès")
+                        HStack(spacing: Spacing.regular) {
+                            Text(model.hasSavedPassword ? "Autorisé, gardé dans le trousseau" : "Fil ouvrira la page de Google à la connexion")
+                                .font(TypeScale.body)
+                                .foregroundStyle(Palette.inkSoft)
+                            if model.hasSavedPassword {
+                                Button("Oublier") { model.forgetPassword(id) }
+                                    .buttonStyle(QuietButtonStyle())
+                                    .help("Retire l'accès du trousseau : la prochaine connexion rouvrira la page de Google.")
+                            }
+                        }
+                    }
+                }
+                if connection.protocol.asksPassword {
                     GridRow {
                         fieldLabel("Mot de passe")
                         HStack(spacing: Spacing.regular) {
@@ -211,6 +228,8 @@ struct ConnectionView: View {
             noteText("Indique l'identifiant de ton kDrive (les chiffres de son adresse) et ton e-mail Infomaniak. Avec la double authentification, crée un mot de passe d'application.")
         case .mega:
             noteText("À la première connexion, Fil installe MEGAcmd, l'outil officiel de MEGA, après avoir vérifié sa signature. Les fichiers restent chiffrés par MEGA ; une suppression les met dans la corbeille de MEGA.")
+        case .googleDrive:
+            noteText("Fil ouvre la page de Google : tu choisis ton compte et tu autorises l'accès à ton Drive. Ton mot de passe Google ne passe jamais par Fil ; l'accès reste dans le trousseau. Les documents Google se téléchargent en Word, Excel, PowerPoint ou PDF, et une suppression les met dans la corbeille de Google Drive.")
         case .protonDrive:
             noteText("Fil télécharge et vérifie le CLI officiel Proton Drive à la première connexion. L’authentification se fait dans ton navigateur et la session reste dans le trousseau macOS.")
         }
@@ -231,6 +250,7 @@ struct ConnectionView: View {
         case .kdrive: "123456 ou 123456.connect.kdrive.infomaniak.com"
         case .protonDrive: "Aucune adresse : compte Proton Drive"
         case .mega: "Aucune adresse : compte MEGA"
+        case .googleDrive: "Aucune adresse : compte Google"
         }
     }
 
@@ -239,6 +259,7 @@ struct ConnectionView: View {
         case .ftp, .ftps: "Vide pour une connexion anonyme"
         case .sftp: "Vide pour l'utilisateur de ~/.ssh/config"
         case .kdrive, .mega: "moi@exemple.fr"
+        case .googleDrive: "moi@gmail.com"
         default: "Identifiant"
         }
     }
@@ -251,12 +272,14 @@ struct ConnectionView: View {
     private func pathPlaceholder(_ proto: RemoteProtocol) -> String {
         if proto == .protonDrive { return "/my-files" }
         if proto == .mega { return "/ (ton espace MEGA)" }
+        if proto == .googleDrive { return "/ (Mon Drive)" }
         return proto.pathIsRoot ? "/" : "Dossier personnel"
     }
 
     private func lede(for connection: RemoteConnection) -> String {
         if connection.protocol == .protonDrive { return "Ton Proton Drive, chiffré par le CLI officiel." }
         if connection.protocol == .mega { return connection.username.isEmpty ? "Ton espace MEGA, par MEGAcmd." : connection.summary }
+        if connection.protocol == .googleDrive { return connection.username.isEmpty ? "Ton Google Drive, autorisé par la page de Google." : connection.summary }
         return connection.resolvedHost.isEmpty ? "Renseigne le serveur ; Fil s'occupe du reste." : connection.summary
     }
 }

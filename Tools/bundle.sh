@@ -36,6 +36,17 @@ VERSION="$(sed -nE 's/.*static let current = "([^"]+)".*/\1/p' "$ROOT/Sources/Fi
 BUILD="$(git -C "$ROOT" rev-list --count HEAD 2>/dev/null || echo 1)"
 [[ -n "$VERSION" ]] || { echo "Version introuvable dans AppVersion.swift" >&2; exit 1; }
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" -c "Set :CFBundleVersion $BUILD" "$APP/Contents/Info.plist"
+# Google Drive : l'identifiant client OAuth (type iOS) de Fil, pris dans FIL_GOOGLE_CLIENT_ID ou Support/GoogleClientID.txt.
+# Il désigne l'application, pas un compte : il n'a rien de secret. Sans lui, Google Drive est indisponible dans cette copie.
+GOOGLE_CLIENT_ID="${FIL_GOOGLE_CLIENT_ID:-}"
+if [[ -z "$GOOGLE_CLIENT_ID" && -f "$ROOT/Support/GoogleClientID.txt" ]]; then
+    GOOGLE_CLIENT_ID="$(tr -d '[:space:]' < "$ROOT/Support/GoogleClientID.txt")"
+fi
+if [[ -n "$GOOGLE_CLIENT_ID" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :FilGoogleClientID string $GOOGLE_CLIENT_ID" "$APP/Contents/Info.plist"
+else
+    echo "Sans FIL_GOOGLE_CLIENT_ID ni Support/GoogleClientID.txt : Google Drive sera indisponible dans cette copie." >&2
+fi
 IDENTITY="${FIL_SIGN_IDENTITY:-}"
 if [[ -z "$IDENTITY" ]]; then
     IDENTITY="$(security find-identity -v -p codesigning | sed -nE 's/^ *[0-9]+\) ([0-9A-F]{40}) "Apple Development: .*/\1/p' | head -1)"
