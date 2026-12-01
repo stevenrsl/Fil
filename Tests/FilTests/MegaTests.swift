@@ -132,27 +132,64 @@ final class MegaTests: XCTestCase {
         XCTAssertTrue(MegaCMDInstaller.isGenuine(URL(fileURLWithPath: path)))
     }
 
+    /// `mega-get` refuse `--print-tag-at-start` et ne dit rien en file d'attente (MEGAcmd 2.8.0, vu en usage
+    /// réel le 1er déc. 2026) : le téléchargement est retrouvé par son dossier d'arrivée, pas par un numéro.
     func testDownloadLandsNextToItsDestinationThenRenames() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FilMega-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
+        let landingPath = OSAllocatedUnfairLock(initialState: "")
+        let polls = OSAllocatedUnfairLock(initialState: 0)
         let fake = FakeMega { command, arguments in
             switch command {
             case "get":
-                XCTAssertEqual(Array(arguments.prefix(2)), ["-q", "--print-tag-at-start"])
-                let landing = URL(fileURLWithPath: arguments[3])
+                XCTAssertEqual(arguments.first, "-q")
+                XCTAssertFalse(arguments.contains("--print-tag-at-start"))
+                let landing = URL(fileURLWithPath: arguments[2])
                 XCTAssertEqual(landing.deletingLastPathComponent().standardizedFileURL, folder.standardizedFileURL)
-                try? Data("bonjour".utf8).write(to: landing.appendingPathComponent("a.txt"))
-                return ok("Download started: Tag = 9\n")
-            case "transfers": return ok("TAG|PROGRESS|STATE\n9|100.00% of 7 B|COMPLETED\n")
+                landingPath.withLock { $0 = "/private" + landing.path + "/a.txt" }
+                return ok()
+            case "transfers":
+                XCTAssertTrue(arguments.contains("--output-cols=TAG,PROGRESS,STATE,DESTINYPATH"))
+                let mine = landingPath.withLock { $0 }
+                let n = polls.withLock { $0 += 1; return $0 }
+                let other = "8|10.00% of 9 MB|ACTIVE|/Users/moi/Autre/a.txt"
+                if n == 1 { return ok("TAG|PROGRESS|STATE|DESTINYPATH\n\(other)\n9|50.00% of 7 B|ACTIVE|\(mine)\n") }
+                try? Data("bonjour".utf8).write(to: URL(fileURLWithPath: String(mine.dropFirst("/private".count))))
+                return ok("TAG|PROGRESS|STATE|DESTINYPATH\n\(other)\n9|100.00% of 7 B|COMPLETED|\(mine)\n")
             default: return ok()
             }
         }
         let provider = MegaProvider(connection: connection, password: "", runner: fake, poll: .milliseconds(5))
         let destination = folder.appendingPathComponent("a.txt.filpart")
-        try await provider.download(RemoteFile(name: "a.txt", path: RemotePath("/a.txt"), kind: .file, byteCount: 7), to: destination, resumingAt: 0) { _ in }
+        let seen = OSAllocatedUnfairLock(initialState: [Int64]())
+        try await provider.download(RemoteFile(name: "a.txt", path: RemotePath("/a.txt"), kind: .file, byteCount: 7), to: destination, resumingAt: 0) { value in
+            seen.withLock { $0.append(value) }
+        }
         XCTAssertEqual(try String(contentsOf: destination, encoding: .utf8), "bonjour")
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: folder.path), ["a.txt.filpart"])
+        XCTAssertEqual(seen.withLock { $0 }, [3, 7, 7])
+    }
+
+    /// Un téléchargement annulé dans Fil est retrouvé par son dossier d'arrivée et annulé chez le serveur.
+    @MainActor
+    func testCancellingADownloadCancelsItOnTheServer() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("FilMega-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let landingPath = OSAllocatedUnfairLock(initialState: "")
+        let fake = FakeMega { command, arguments in
+            switch command {
+            case "get": landingPath.withLock { $0 = arguments[2] + "a.txt" }; return ok()
+            case "transfers": return ok("31|1.00% of 7 B|ACTIVE|\(landingPath.withLock { $0 })\n")
+            default: return ok()
+            }
+        }
+        let provider = MegaProvider(connection: connection, password: "", runner: fake, poll: .milliseconds(5))
+        let task = Task { try await provider.download(RemoteFile(name: "a.txt", path: RemotePath("/a.txt"), kind: .file, byteCount: 7), to: folder.appendingPathComponent("a.txt.filpart"), resumingAt: 0) { _ in } }
+        try await Task.sleep(for: .milliseconds(60))
+        task.cancel()
+        _ = await task.result
+        await waitUntil("annulé chez le serveur") { fake.calls.contains(["transfers", "-c", "31"]) }
     }
 
     func testMoveOntoAnExistingNameNeverLeavesADuplicate() async throws {
@@ -265,6 +302,7 @@ final class MegaTests: XCTestCase {
         XCTAssertNil(MegaProvider.tag(from: "Upload finished"))
         XCTAssertEqual(MegaProvider.transfers(from: "TAG|PROGRESS|STATE\n12|48.78% of   11.00 GB|ACTIVE\n"),
                        [.init(tag: "12", fraction: 0.4878, state: "ACTIVE")])
+        XCTAssertEqual(MegaProvider.transfers(from: "13|1.00% of 2 GB|QUEUED|/Users/moi/a|b.mov\n").first?.destination, "/Users/moi/a|b.mov")
     }
 
     func testDeleteGoesToTheRubbishBin() async throws {

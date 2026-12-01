@@ -89,7 +89,7 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
         let landing = folder.appendingPathComponent(".fil-mega-\(UUID().uuidString)", isDirectory: true)
         try fileManager.createDirectory(at: landing, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: landing) }
-        try await transfer("get", [file.path.value, landing.path + "/"], direction: "--only-downloads", name: file.name, total: file.byteCount, progress: progress)
+        try await transfer("get", [file.path.value, landing.path + "/"], direction: "--only-downloads", follow: .destination(containing: landing.lastPathComponent), name: file.name, total: file.byteCount, progress: progress)
         let received = landing.appendingPathComponent(file.name)
         let size = LocalFile.size(of: received) ?? -1
         guard size >= 0, file.byteCount.map({ $0 == size }) ?? true else {
@@ -103,26 +103,46 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
     func upload(_ source: URL, to destination: RemotePath, resumingAt offset: Int64, progress: @escaping ProgressHandler) async throws {
         let total = LocalFile.size(of: source) ?? 0
         // Sans `-c` : une destination absente devient le nom du fichier envoyé, jamais un dossier.
-        try await transfer("put", [source.path, destination.value], direction: "--only-uploads", name: destination.name, total: total, progress: progress)
+        try await transfer("put", [source.path, destination.value], direction: "--only-uploads", follow: .printedTag, name: destination.name, total: total, progress: progress)
         let arrived = try await size(of: destination)
         guard arrived == total else { throw ProviderError.incomplete(name: destination.name, received: arrived ?? 0, expected: total) }
         progress(total)
     }
 
+    /// Comment retrouver un transfert mis en file dans `mega-transfers`.
+    enum Follow {
+        /// `mega-put --print-tag-at-start` donne son numéro.
+        case printedTag
+        /// `mega-get` refuse `--print-tag-at-start` (MEGAcmd 2.8.0 : « Invalid argument ») et ne dit rien
+        /// en file d'attente : le téléchargement est retrouvé par son dossier d'arrivée, qui est unique.
+        case destination(containing: String)
+
+        func matches(_ row: TransferRow) -> Bool {
+            guard case .destination(let marker) = self else { return false }
+            return row.destination.contains(marker)
+        }
+    }
+
     /// Met le transfert dans la file du serveur MEGAcmd (`-q`), puis le suit par son numéro dans `mega-transfers`.
     /// Le client `mega-put` n'affiche aucune progression hors d'un terminal, et le transfert appartient au
     /// serveur : il continue même si le client s'arrête. Suivre le serveur est donc la seule mesure fiable.
-    private func transfer(_ command: String, _ arguments: [String], direction: String, name: String, total: Int64?, progress: @escaping ProgressHandler) async throws {
-        let queued = try await runner.run(command, ["-q", "--print-tag-at-start"] + arguments, timeout: Self.quick)
-        guard queued.status == 0, let tag = Self.tag(from: queued.standardOutput + "\n" + queued.errorOutput) else {
-            throw Self.error(from: queued, subject: name)
+    private func transfer(_ command: String, _ arguments: [String], direction: String, follow: Follow, name: String, total: Int64?, progress: @escaping ProgressHandler) async throws {
+        let flags = if case .printedTag = follow { ["-q", "--print-tag-at-start"] } else { ["-q"] }
+        let queued = try await runner.run(command, flags + arguments, timeout: Self.quick)
+        guard queued.status == 0 else { throw Self.error(from: queued, subject: name) }
+        var tag: String?
+        if case .printedTag = follow {
+            guard let printed = Self.tag(from: queued.standardOutput + "\n" + queued.errorOutput) else { throw Self.error(from: queued, subject: name) }
+            tag = printed
         }
         do {
             var missing = 0
             while true {
                 try await Task.sleep(for: poll)
-                let listing = try await runner.run("transfers", [direction, "--show-completed", "--limit=\(Self.listingLimit)", "--output-cols=TAG,PROGRESS,STATE", "--col-separator=|"], timeout: Self.check)
-                guard let row = Self.transfers(from: listing.standardOutput).first(where: { $0.tag == tag }) else {
+                let listing = try await runner.run("transfers", Self.listingArguments(direction), timeout: Self.check)
+                let rows = Self.transfers(from: listing.standardOutput)
+                let found = rows.first { row in tag.map { row.tag == $0 } ?? follow.matches(row) }
+                guard let row = found else {
                     // Une liste tronquée par MEGAcmd ne dit rien de ce transfert : on ne conclut pas.
                     if Self.isTruncated(listing.standardOutput + "\n" + listing.errorOutput) { continue }
                     // Sorti de la liste : l'appelant vérifie ce qui est arrivé.
@@ -131,6 +151,7 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
                     continue
                 }
                 missing = 0
+                tag = row.tag
                 if let fraction = row.fraction, let total, total > 0 { progress(Int64((Double(total) * fraction).rounded(.down))) }
                 switch row.state {
                 case "COMPLETED": return
@@ -143,7 +164,14 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
             if error is CancellationError || Task.isCancelled {
                 // Annulé dans Fil : le serveur l'arrête aussi, sinon il continuerait seul.
                 let runner = runner
-                Task.detached { _ = try? await runner.run("transfers", ["-c", tag], timeout: Self.check) }
+                let known = tag
+                Task.detached {
+                    var cancelled = known
+                    if cancelled == nil, let listing = try? await runner.run("transfers", Self.listingArguments(direction), timeout: Self.check) {
+                        cancelled = Self.transfers(from: listing.standardOutput).first(where: follow.matches)?.tag
+                    }
+                    if let cancelled { _ = try? await runner.run("transfers", ["-c", cancelled], timeout: Self.check) }
+                }
                 throw CancellationError()
             }
             throw error
@@ -207,6 +235,11 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
     /// en cours disparaissait derrière eux et Fil le croyait fini (vu en usage réel, 29 nov. 2026).
     static let listingLimit = 100_000
 
+    /// Le chemin d'arrivée vient en dernier : un nom de fichier peut contenir le séparateur.
+    static func listingArguments(_ direction: String) -> [String] {
+        [direction, "--show-completed", "--limit=\(listingLimit)", "--output-cols=TAG,PROGRESS,STATE,DESTINYPATH", "--col-separator=|"]
+    }
+
     /// « ...  Showing first 10 transfers ... » : MEGAcmd a coupé la liste.
     static func isTruncated(_ output: String) -> Bool {
         output.range(of: "showing first", options: .caseInsensitive) != nil
@@ -226,15 +259,17 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
         let tag: String
         let fraction: Double?
         let state: String
+        var destination = ""
     }
 
-    /// Sortie de `mega-transfers --output-cols=TAG,PROGRESS,STATE --col-separator=|` :
-    /// « 42|48.78% of   11.00 GB|ACTIVE ». L'en-tête et les lignes inconnues sont ignorés.
+    /// Sortie de `mega-transfers --output-cols=TAG,PROGRESS,STATE,DESTINYPATH --col-separator=|` :
+    /// « 42|48.78% of   11.00 GB|ACTIVE|/Users/moi/film.mov ». L'en-tête et les lignes inconnues sont ignorés.
     static func transfers(from output: String) -> [TransferRow] {
         output.split(whereSeparator: \.isNewline).compactMap { line in
             let columns = line.split(separator: "|", omittingEmptySubsequences: false).map { $0.trimmingCharacters(in: .whitespaces) }
             guard columns.count >= 3, !columns[0].isEmpty, columns[0].allSatisfy({ $0.isNumber || $0 == "-" }) else { return nil }
-            return TransferRow(tag: columns[0], fraction: fraction(in: columns[1]), state: columns[2].uppercased())
+            let destination = line.split(separator: "|", maxSplits: 3, omittingEmptySubsequences: false).dropFirst(3).first.map(String.init) ?? ""
+            return TransferRow(tag: columns[0], fraction: fraction(in: columns[1]), state: columns[2].uppercased(), destination: destination)
         }
     }
 
@@ -313,7 +348,7 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
         if lower.contains("over quota") || lower.contains("overquota") || lower.contains("storage quota") {
             return .server("Ton espace MEGA est plein : « \(subject) » n'a pas pu être envoyé.")
         }
-        return .server(text.isEmpty ? "MEGAcmd a échoué pour « \(subject) »." : text)
+        return .server(text.isEmpty ? "MEGAcmd a échoué pour « \(subject) » sans donner de raison. Son journal, ~/.megaCmd/megacmdserver.log, en dit plus." : text)
     }
 }
 
