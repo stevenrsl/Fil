@@ -14,6 +14,10 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
         var modified: Int
         var shortcut: (id: String, mimeType: String)?
         var revisions = 1
+        /// Drive partagé qui le contient.
+        var driveId: String?
+        /// Partagé avec moi par quelqu'un d'autre, sans être rangé dans mon Drive.
+        var sharedWithMe = false
     }
 
     private let lock = NSLock()
@@ -22,6 +26,7 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
     private var counter = 0
     private var sessions: [String: (existing: String?, name: String?, parent: String?)] = [:]
     private var access: Set<String> = []
+    private var drives: [(id: String, name: String)] = []
     private(set) var refreshTokens: Set<String> = []
     private(set) var log: [String] = []
     var email = "moi@gmail.com"
@@ -34,15 +39,30 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
     var requests: [String] { lock.withLock { log } }
 
     @discardableResult
-    func add(_ name: String, in parent: String = "root-id", text: String? = nil, mimeType: String? = nil, shortcut: (String, String)? = nil) -> String {
+    func add(_ name: String, in parent: String = "root-id", text: String? = nil, mimeType: String? = nil, shortcut: (String, String)? = nil, sharedWithMe: Bool = false) -> String {
         lock.withLock {
             counter += 1
             clock += 1
             let id = "f\(counter)"
             let type = mimeType ?? (text == nil && shortcut == nil ? GoogleDriveItem.folderType : "text/plain")
-            nodes[id] = Node(id: id, name: name, mimeType: type, parents: [parent], data: Data((text ?? "").utf8), modified: clock, shortcut: shortcut.map { (id: $0.0, mimeType: $0.1) })
+            nodes[id] = Node(id: id, name: name, mimeType: type, parents: [parent], data: Data((text ?? "").utf8), modified: clock, shortcut: shortcut.map { (id: $0.0, mimeType: $0.1) }, driveId: driveOf(parent), sharedWithMe: sharedWithMe)
             return id
         }
+    }
+
+    /// Un Drive partagé dont je suis membre : son identifiant est aussi celui de son dossier racine.
+    @discardableResult
+    func addSharedDrive(_ name: String) -> String {
+        lock.withLock {
+            counter += 1
+            let id = "d\(counter)"
+            drives.append((id, name))
+            return id
+        }
+    }
+
+    private func driveOf(_ parent: String) -> String? {
+        drives.contains { $0.id == parent } ? parent : nodes[parent]?.driveId
     }
 
     func node(_ id: String) -> Node? { lock.withLock { nodes[id] } }
@@ -108,7 +128,7 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
             } else {
                 counter += 1
                 id = "f\(counter)"
-                nodes[id] = Node(id: id, name: session.name!, mimeType: request.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream", parents: [session.parent!], data: body, modified: clock)
+                nodes[id] = Node(id: id, name: session.name!, mimeType: request.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream", parents: [session.parent!], data: body, modified: clock, driveId: driveOf(session.parent!))
             }
             return reply(200, json(nodes[id]!), url)
         }
@@ -119,12 +139,25 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
             return reply(200, ["user": ["emailAddress": email]], url)
         case ("GET", "/drive/v3/files/root"):
             return reply(200, ["id": "root-id"], url)
+        case ("GET", "/drive/v3/drives"):
+            XCTAssertNil(query["supportsAllDrives"], "drives.list ne prend pas ce paramètre")
+            return reply(200, ["drives": drives.map { ["id": $0.id, "name": $0.name] }], url)
         case ("GET", "/drive/v3/files"):
             let q = query["q"] ?? ""
-            let parent = Self.capture(#"'((?:[^'\\]|\\.)*)' in parents"#, in: q)!
+            let parent = Self.capture(#"'((?:[^'\\]|\\.)*)' in parents"#, in: q)
+            let shared = q.contains("sharedWithMe = true")
             let name = Self.capture(#"name = '((?:[^'\\]|\\.)*)'"#, in: q)
+            // Comme Google : un Drive partagé ne se cherche que si on le demande.
+            let corpus = { (node: Node) -> Bool in
+                guard let drive = node.driveId else { return true }
+                switch query["corpora"] {
+                case "allDrives": return true
+                case "drive": return query["driveId"] == drive
+                default: return false
+                }
+            }
             let files = nodes.values
-                .filter { $0.parents.contains(parent) && !$0.trashed && (name == nil || $0.name == name) }
+                .filter { (parent.map($0.parents.contains) ?? true) && (!shared || $0.sharedWithMe) && corpus($0) && !$0.trashed && (name == nil || $0.name == name) }
                 .sorted { $0.modified > $1.modified }
                 .map(json)
             return reply(200, ["files": files], url)
@@ -133,7 +166,8 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
             counter += 1
             clock += 1
             let id = "f\(counter)"
-            nodes[id] = Node(id: id, name: body["name"] as! String, mimeType: body["mimeType"] as! String, parents: body["parents"] as! [String], modified: clock)
+            let parents = body["parents"] as! [String]
+            nodes[id] = Node(id: id, name: body["name"] as! String, mimeType: body["mimeType"] as! String, parents: parents, modified: clock, driveId: driveOf(parents[0]))
             return reply(200, json(nodes[id]!), url)
         case ("POST", "/upload/drive/v3/files"):
             let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as! [String: Any]
@@ -172,6 +206,7 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
             if let add = query["addParents"], let remove = query["removeParents"] {
                 node.parents.removeAll { $0 == remove }
                 node.parents.append(add)
+                node.driveId = driveOf(add)
             }
             nodes[node.id] = node
             return reply(200, json(node), url)
@@ -217,6 +252,7 @@ private final class FakeGoogleDrive: GoogleDriveTransport, @unchecked Sendable {
             object["size"] = String(node.data.count)
         }
         if let shortcut = node.shortcut { object["shortcutDetails"] = ["targetId": shortcut.id, "targetMimeType": shortcut.mimeType] }
+        if let drive = node.driveId { object["driveId"] = drive }
         return object
     }
 
@@ -255,9 +291,12 @@ private final class SavedTokens: @unchecked Sendable {
 final class GoogleDriveTests: XCTestCase {
     private let client = GoogleOAuthClient(id: "123-abc.apps.googleusercontent.com")!
     private let connection = RemoteConnection(name: "Drive", protocol: .googleDrive, username: "Moi@gmail.com")
+    private let myDrive = RemotePath("/Mon Drive")
 
-    private func makeProvider(_ drive: FakeGoogleDrive, signIn: FakeSignIn = FakeSignIn(), saved: SavedTokens = SavedTokens(), refreshToken: String? = nil, freshness: Duration = .seconds(30)) -> GoogleDriveProvider {
-        GoogleDriveProvider(connection: connection, client: client, refreshToken: refreshToken, transport: drive, signIn: signIn, freshness: freshness) { saved.save($0) }
+    private func makeProvider(_ drive: FakeGoogleDrive, signIn: FakeSignIn = FakeSignIn(), saved: SavedTokens = SavedTokens(), refreshToken: String? = nil, freshness: Duration = .seconds(30), path: String = "") -> GoogleDriveProvider {
+        var connection = connection
+        connection.path = path
+        return GoogleDriveProvider(connection: connection, client: client, refreshToken: refreshToken, transport: drive, signIn: signIn, freshness: freshness) { saved.save($0) }
     }
 
     private func connected(_ drive: FakeGoogleDrive, freshness: Duration = .seconds(30)) async throws -> GoogleDriveProvider {
@@ -331,7 +370,7 @@ final class GoogleDriveTests: XCTestCase {
         let saved = SavedTokens()
         let provider = makeProvider(drive, signIn: signIn, saved: saved)
         let home = try await provider.connect()
-        XCTAssertEqual(home, .root)
+        XCTAssertEqual(home, myDrive)
         XCTAssertEqual(signIn.urls.count, 1)
         XCTAssertEqual(saved.values.count, 1)
         XCTAssertTrue(drive.refreshTokens.contains(saved.values[0]))
@@ -379,7 +418,7 @@ final class GoogleDriveTests: XCTestCase {
         drive.expireAccess()
         drive.revokeRefreshTokens()
         do {
-            _ = try await provider.list(.root)
+            _ = try await provider.list(myDrive)
             XCTFail("un accès retiré doit échouer")
         } catch {
             XCTAssertEqual(error as? ProviderError, .authenticationFailed)
@@ -392,9 +431,143 @@ final class GoogleDriveTests: XCTestCase {
         drive.add("a.txt", text: "a")
         let provider = try await connected(drive)
         drive.expireAccess()
-        let files = try await provider.list(.root)
+        let files = try await provider.list(myDrive)
         XCTAssertEqual(files.map(\.name), ["a.txt"])
         XCTAssertEqual(drive.requests.filter { $0.hasPrefix("POST oauth2.googleapis.com") }.count, 2)
+    }
+
+    // MARK: Espaces
+
+    func testRootHoldsTheThreeSpacesAndFilOpensInMyDrive() async throws {
+        let drive = FakeGoogleDrive()
+        drive.add("Documents")
+        let provider = try await connected(drive)
+        let root = try await provider.list(.root)
+        XCTAssertEqual(root.map(\.name), ["Mon Drive", "Partagés avec moi", "Drive partagés"])
+        XCTAssertTrue(root.allSatisfy { $0.kind == .directory })
+
+        // Un dossier choisi avant les trois espaces était dans Mon Drive.
+        XCTAssertEqual(GoogleDriveProvider.startingFolder(""), myDrive)
+        XCTAssertEqual(GoogleDriveProvider.startingFolder("/"), myDrive)
+        XCTAssertEqual(GoogleDriveProvider.startingFolder("/Documents"), RemotePath("/Mon Drive/Documents"))
+        XCTAssertEqual(GoogleDriveProvider.startingFolder("/Partagés avec moi"), RemotePath("/Partagés avec moi"))
+        let home = try await makeProvider(drive, path: "/Documents").connect()
+        XCTAssertEqual(home, RemotePath("/Mon Drive/Documents"))
+
+        // Rien ne se range ni ne se supprime à la racine.
+        do {
+            try await provider.makeDirectory(RemotePath("/Nouveau"))
+            XCTFail("la racine n'existe pas dans le Drive")
+        } catch {
+            guard case .server(let reason) = error as? ProviderError else { return XCTFail("\(error)") }
+            XCTAssertTrue(reason.contains("ouvre l'un d'eux"))
+        }
+        do {
+            try await provider.delete(root[0])
+            XCTFail("Mon Drive ne se supprime pas")
+        } catch {
+            guard case .server = error as? ProviderError else { return XCTFail("\(error)") }
+        }
+        try await provider.ensureDirectory(myDrive)
+    }
+
+    func testSharedWithMeOpensSharedFoldersAndKeepsTheirOwnersFiles() async throws {
+        let drive = FakeGoogleDrive()
+        let project = drive.add("Projet commun", in: "leur-drive", sharedWithMe: true)
+        drive.add("plan.txt", in: project, text: "le plan")
+        drive.add("photo.jpg", in: "leur-drive", text: "jpg", sharedWithMe: true)
+        drive.add("à moi.txt", text: "pas partagé")
+        let provider = try await connected(drive)
+        let shared = RemotePath("/Partagés avec moi")
+
+        let listed = try await provider.list(shared)
+        XCTAssertEqual(Set(listed.map(\.name)), ["Projet commun", "photo.jpg"])
+        let inside = try await provider.list(shared.appending("Projet commun"))
+        XCTAssertEqual(inside.map(\.name), ["plan.txt"])
+
+        // Atteint directement, sans liste : une question par nom suffit.
+        let fresh = try await connected(drive)
+        let folder = try makeTemporaryFolder()
+        let local = folder.appendingPathComponent("plan.txt")
+        try await fresh.download(RemoteFile(name: "plan.txt", path: RemotePath("/Partagés avec moi/Projet commun/plan.txt"), kind: .file), to: local, resumingAt: 0) { _ in }
+        XCTAssertEqual(try String(contentsOf: local, encoding: .utf8), "le plan")
+
+        // Dans un dossier partagé, on dépose comme ailleurs.
+        let source = folder.appendingPathComponent("retour.txt")
+        try Data("mes notes".utf8).write(to: source)
+        try await TransferRunner.replaceFile(source, at: RemotePath("/Partagés avec moi/Projet commun/retour.txt"), via: provider)
+        XCTAssertEqual(Set(drive.children(of: project).map(\.name)), ["plan.txt", "retour.txt"])
+
+        // « Partagés avec moi » lui-même ne reçoit rien, et ce qui y est appartient à quelqu'un d'autre.
+        do {
+            try await provider.upload(source, to: shared.appending("retour.txt"), resumingAt: 0) { _ in }
+            XCTFail("rien ne se range directement dans Partagés avec moi")
+        } catch {
+            guard case .server(let reason) = error as? ProviderError else { return XCTFail("\(error)") }
+            XCTAssertTrue(reason.contains("ne reçoit rien"))
+        }
+        do {
+            try await provider.delete(listed.first { $0.name == "photo.jpg" }!)
+            XCTFail("seul le propriétaire supprime")
+        } catch {
+            guard case .server(let reason) = error as? ProviderError else { return XCTFail("\(error)") }
+            XCTAssertTrue(reason.contains("seule elle peut le supprimer"))
+        }
+        do {
+            try await provider.move(shared.appending("photo.jpg"), to: RemotePath("/Mon Drive/photo.jpg"))
+            XCTFail("un fichier partagé ne sort pas de Partagés avec moi")
+        } catch {
+            guard case .server = error as? ProviderError else { return XCTFail("\(error)") }
+        }
+
+        // Le renommer reste possible.
+        try await provider.move(shared.appending("photo.jpg"), to: shared.appending("vacances.jpg"))
+        let renamed = try await provider.list(shared)
+        XCTAssertEqual(Set(renamed.map(\.name)), ["Projet commun", "vacances.jpg"])
+    }
+
+    func testSharedDrivesAreFoldersSearchedOnTheirOwn() async throws {
+        let drive = FakeGoogleDrive()
+        let team = drive.addSharedDrive("Équipe")
+        drive.addSharedDrive("Archives/2026")
+        let specs = drive.add("Spécifications", in: team)
+        drive.add("v1.txt", in: specs, text: "un")
+        drive.add("brouillon.txt", text: "du brouillon")
+        let provider = try await connected(drive)
+        let drives = RemotePath("/Drive partagés")
+
+        let listed = try await provider.list(drives)
+        XCTAssertEqual(listed.map(\.name), ["Archives∕2026", "Équipe"])
+        let top = try await provider.list(drives.appending("Équipe"))
+        XCTAssertEqual(top.map(\.name), ["Spécifications"])
+        let inside = try await provider.list(RemotePath("/Drive partagés/Équipe/Spécifications"))
+        XCTAssertEqual(inside.map(\.name), ["v1.txt"])
+
+        // Envoi, dossier et déplacement depuis Mon Drive : comme dans Mon Drive.
+        let folder = try makeTemporaryFolder()
+        let source = folder.appendingPathComponent("v2.txt")
+        try Data("deux".utf8).write(to: source)
+        try await TransferRunner.replaceFile(source, at: RemotePath("/Drive partagés/Équipe/Spécifications/v2.txt"), via: provider)
+        try await provider.makeDirectory(RemotePath("/Drive partagés/Équipe/Maquettes"))
+        try await provider.move(RemotePath("/Mon Drive/brouillon.txt"), to: RemotePath("/Drive partagés/Équipe/Maquettes/brouillon.txt"))
+        let mockups = try await provider.list(RemotePath("/Drive partagés/Équipe/Maquettes"))
+        XCTAssertEqual(mockups.map(\.name), ["brouillon.txt"])
+        let specsNow = try await provider.list(RemotePath("/Drive partagés/Équipe/Spécifications"))
+        XCTAssertEqual(Set(specsNow.map(\.name)), ["v1.txt", "v2.txt"])
+
+        // Un Drive partagé ne se crée, ne se renomme ni ne se supprime depuis Fil.
+        for attempt in [
+            { try await provider.makeDirectory(drives.appending("Nouveau")) },
+            { try await provider.delete(listed[1]) },
+            { try await provider.move(drives.appending("Équipe"), to: drives.appending("Team")) }
+        ] as [() async throws -> Void] {
+            do {
+                try await attempt()
+                XCTFail("un Drive partagé se gère sur le site de Google")
+            } catch {
+                guard case .server = error as? ProviderError else { return XCTFail("\(error)") }
+            }
+        }
     }
 
     // MARK: Correspondance
@@ -434,7 +607,7 @@ final class GoogleDriveTests: XCTestCase {
         let older = drive.add("photo.jpg", text: "ancienne")
         let newer = drive.add("photo.jpg", text: "récente!")
         let provider = try await connected(drive)
-        let files = try await provider.list(.root)
+        let files = try await provider.list(myDrive)
         XCTAssertEqual(Set(files.map(\.name)), ["photo.jpg", "photo (2).jpg"])
         XCTAssertEqual(files.first { $0.name == "photo.jpg" }?.byteCount, Int64("récente!".utf8.count))
 
@@ -455,20 +628,20 @@ final class GoogleDriveTests: XCTestCase {
         let source = folder.appendingPathComponent("notes.txt")
         try Data("première".utf8).write(to: source)
 
-        try await TransferRunner.replaceFile(source, at: RemotePath("/Documents/notes.txt"), via: provider)
+        try await TransferRunner.replaceFile(source, at: RemotePath("/Mon Drive/Documents/notes.txt"), via: provider)
         let created = try XCTUnwrap(drive.children(of: docs).first)
         XCTAssertEqual(created.name, "notes.txt")
         XCTAssertEqual(String(decoding: created.data, as: UTF8.self), "première")
 
         try Data("deuxième version".utf8).write(to: source)
-        try await TransferRunner.replaceFile(source, at: RemotePath("/Documents/notes.txt"), via: provider)
+        try await TransferRunner.replaceFile(source, at: RemotePath("/Mon Drive/Documents/notes.txt"), via: provider)
         let children = drive.children(of: docs, includingTrashed: true)
         XCTAssertEqual(children.count, 1, "remplacer garde le même fichier, donc son lien de partage")
         XCTAssertEqual(children[0].id, created.id)
         XCTAssertEqual(children[0].revisions, 2)
         XCTAssertEqual(String(decoding: children[0].data, as: UTF8.self), "deuxième version")
         XCTAssertFalse(drive.requests.contains { $0.contains("filpart") })
-        let size = try await provider.size(of: RemotePath("/Documents/notes.txt"))
+        let size = try await provider.size(of: RemotePath("/Mon Drive/Documents/notes.txt"))
         XCTAssertEqual(size, Int64("deuxième version".utf8.count))
     }
 
@@ -477,7 +650,7 @@ final class GoogleDriveTests: XCTestCase {
         drive.add("long.txt", text: "0123456789")
         drive.add("Compte rendu", mimeType: "application/vnd.google-apps.document")
         let provider = try await connected(drive)
-        let files = try await provider.list(.root)
+        let files = try await provider.list(myDrive)
         let folder = try makeTemporaryFolder()
 
         let partial = folder.appendingPathComponent("long.txt.filpart")
@@ -500,13 +673,13 @@ final class GoogleDriveTests: XCTestCase {
         let new = drive.add("brouillon.pdf", text: "nouveau")
         let provider = try await connected(drive)
 
-        try await provider.move(RemotePath("/brouillon.pdf"), to: RemotePath("/Archive/rapport.pdf"))
+        try await provider.move(RemotePath("/Mon Drive/brouillon.pdf"), to: RemotePath("/Mon Drive/Archive/rapport.pdf"))
         XCTAssertEqual(drive.node(new)?.name, "rapport.pdf")
         XCTAssertEqual(drive.node(new)?.parents, [archive])
         XCTAssertEqual(drive.node(old)?.trashed, true)
-        let listed = try await provider.list(RemotePath("/Archive"))
+        let listed = try await provider.list(RemotePath("/Mon Drive/Archive"))
         XCTAssertEqual(listed.map(\.name), ["rapport.pdf"])
-        let root = try await provider.list(.root)
+        let root = try await provider.list(myDrive)
         XCTAssertEqual(root.map(\.name), ["Archive"])
     }
 
@@ -515,19 +688,19 @@ final class GoogleDriveTests: XCTestCase {
         drive.add("Projets")
         let provider = try await connected(drive)
         do {
-            try await provider.makeDirectory(RemotePath("/Projets"))
+            try await provider.makeDirectory(RemotePath("/Mon Drive/Projets"))
             XCTFail("le Drive créerait un second dossier")
         } catch {
             XCTAssertEqual(error as? ProviderError, .alreadyExists("Projets"))
         }
-        try await provider.ensureDirectory(RemotePath("/Projets"))
-        try await provider.makeDirectory(RemotePath("/Projets/2027"))
-        let inside = try await provider.list(RemotePath("/Projets"))
+        try await provider.ensureDirectory(RemotePath("/Mon Drive/Projets"))
+        try await provider.makeDirectory(RemotePath("/Mon Drive/Projets/2027"))
+        let inside = try await provider.list(RemotePath("/Mon Drive/Projets"))
         XCTAssertEqual(inside.map(\.name), ["2027"])
 
-        let folder = try await provider.list(.root)[0]
+        let folder = try await provider.list(myDrive)[0]
         try await provider.delete(folder)
-        let remaining = try await provider.list(.root)
+        let remaining = try await provider.list(myDrive)
         XCTAssertTrue(remaining.isEmpty)
         XCTAssertEqual(drive.children(of: "root-id", includingTrashed: true).first?.trashed, true)
     }
@@ -536,7 +709,7 @@ final class GoogleDriveTests: XCTestCase {
         let drive = FakeGoogleDrive()
         let first = drive.add("a.txt", text: "un")
         let provider = try await connected(drive, freshness: .zero)
-        _ = try await provider.list(.root)
+        _ = try await provider.list(myDrive)
         // Supprimé puis recréé ailleurs (le site de Google, un autre Mac) : l'identifiant en cache ne vaut plus.
         _ = try await drive.send({
             var request = URLRequest(url: GoogleDriveAPI.url("files/\(first)"))
@@ -547,9 +720,9 @@ final class GoogleDriveTests: XCTestCase {
         drive.add("a.txt", text: "deux")
         let folder = try makeTemporaryFolder()
         let local = folder.appendingPathComponent("a.txt")
-        try await provider.download(RemoteFile(name: "a.txt", path: RemotePath("/a.txt"), kind: .file), to: local, resumingAt: 0) { _ in }
+        try await provider.download(RemoteFile(name: "a.txt", path: RemotePath("/Mon Drive/a.txt"), kind: .file), to: local, resumingAt: 0) { _ in }
         XCTAssertEqual(try String(contentsOf: local, encoding: .utf8), "deux")
-        let size = try await provider.size(of: RemotePath("/a.txt"))
+        let size = try await provider.size(of: RemotePath("/Mon Drive/a.txt"))
         XCTAssertEqual(size, 4)
     }
 
@@ -558,7 +731,7 @@ final class GoogleDriveTests: XCTestCase {
         let provider = try await connected(drive)
         drive.rateLimited = 1
         do {
-            _ = try await provider.list(.root)
+            _ = try await provider.list(myDrive)
             XCTFail("la limite doit remonter")
         } catch {
             XCTAssertEqual(error as? ProviderError, .connectionLimit)
@@ -607,3 +780,4 @@ private extension Data {
         return GoogleDriveAPI.json(object.compactMapValues { $0 as? String })
     }
 }
+

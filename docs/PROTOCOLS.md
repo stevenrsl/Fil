@@ -18,7 +18,7 @@ Tous les fournisseurs respectent `RemoteFileProvider`. Ils n'exposent aucun type
 
 **SFTP** (`Transfer/SFTP/`). Les options en ligne de commande priment sur `~/.ssh/config` ; le port 22 et l'utilisateur vide ne sont pas imposés, pour qu'un alias garde les siens. 64 requêtes de 32 Kio en vol. Les liens sont résolus par `STAT` pour savoir s'ils mènent à un dossier.
 
-**Google Drive** (`Transfer/GoogleDrive/`). Chemins traduits en identifiants par un cache reconstructible ; noms en double affichés « nom (2) ». Envoi direct sous le nom final (le Drive ne publie qu'un envoi complet), remplacement par nouvelle version, suppression vers la corbeille, documents Google exportés en formats bureautiques.
+**Google Drive** (`Transfer/GoogleDrive/`). À la racine, trois dossiers : Mon Drive (ouvert par défaut), Partagés avec moi, Drive partagés ; ces trois-là ne reçoivent rien directement. Chemins traduits en identifiants par un cache reconstructible ; noms en double affichés « nom (2) ». Envoi direct sous le nom final (le Drive ne publie qu'un envoi complet), remplacement par nouvelle version, suppression vers la corbeille, documents Google exportés en formats bureautiques.
 
 **WebDAV** (`Transfer/WebDAV/`). `PROPFIND` profondeur 1, espaces de noms traités, seules les propriétés en 2xx retenues. La racine WebDAV de la connexion est la limite de navigation. `DELETE` récursif natif, `MKCOL` pour les dossiers.
 

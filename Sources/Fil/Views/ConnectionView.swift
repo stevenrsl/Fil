@@ -229,7 +229,7 @@ struct ConnectionView: View {
         case .mega:
             noteText("À la première connexion, Fil installe MEGAcmd, l'outil officiel de MEGA, après avoir vérifié sa signature. Les fichiers restent chiffrés par MEGA ; une suppression les met dans la corbeille de MEGA.")
         case .googleDrive:
-            noteText("Fil ouvre la page de Google : tu choisis ton compte et tu autorises l'accès à ton Drive. Ton mot de passe Google ne passe jamais par Fil ; l'accès reste dans le trousseau. Les documents Google se téléchargent en Word, Excel, PowerPoint ou PDF, et une suppression les met dans la corbeille de Google Drive.")
+            noteText("Fil ouvre la page de Google : tu choisis ton compte et tu autorises l'accès à ton Drive. Ton mot de passe Google ne passe jamais par Fil ; l'accès reste dans le trousseau. Fil s'ouvre dans Mon Drive ; au-dessus, « Partagés avec moi » et tes Drive partagés. Les documents Google se téléchargent en Word, Excel, PowerPoint ou PDF, et une suppression les met dans la corbeille de Google Drive.")
         case .protonDrive:
             noteText("Fil télécharge et vérifie le CLI officiel Proton Drive à la première connexion. L’authentification se fait dans ton navigateur et la session reste dans le trousseau macOS.")
         }
@@ -272,7 +272,7 @@ struct ConnectionView: View {
     private func pathPlaceholder(_ proto: RemoteProtocol) -> String {
         if proto == .protonDrive { return "/my-files" }
         if proto == .mega { return "/ (ton espace MEGA)" }
-        if proto == .googleDrive { return "/ (Mon Drive)" }
+        if proto == .googleDrive { return "/Mon Drive" }
         return proto.pathIsRoot ? "/" : "Dossier personnel"
     }
 

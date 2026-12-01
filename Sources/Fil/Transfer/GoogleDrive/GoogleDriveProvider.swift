@@ -2,6 +2,7 @@ import Foundation
 
 /// Google Drive par son API REST. Le Drive range ses fichiers par identifiant, et deux fichiers peuvent y porter
 /// le même nom : [`GoogleDriveIndex`] fait le lien avec les chemins de Fil, et relit le Drive dès qu'il doute.
+/// À la racine, trois dossiers ([`GoogleDriveSpace`]) : Mon Drive, Partagés avec moi, Drive partagés.
 final class GoogleDriveProvider: RemoteFileProvider {
     let connection: RemoteConnection
     let parallelFiles = 4
@@ -43,8 +44,8 @@ final class GoogleDriveProvider: RemoteFileProvider {
 
     func connect() async throws -> RemotePath {
         try await credentials.prepare()
-        let (rootData, _) = try await send("GET", GoogleDriveAPI.url("files/root", [("fields", "id")]), subject: "Mon Drive")
-        await index.setRoot(id: try decode(GoogleDriveAPI.Identifier.self, rootData).id)
+        let (rootData, _) = try await send("GET", GoogleDriveAPI.url("files/root", [("fields", "id")]), subject: GoogleDriveSpace.myDrive.name)
+        await index.setMyDrive(id: try decode(GoogleDriveAPI.Identifier.self, rootData).id)
 
         let (aboutData, _) = try await send("GET", GoogleDriveAPI.url("about", [("fields", "user(emailAddress)")], allDrives: false), subject: "ton compte")
         let email = try decode(GoogleDriveAPI.About.self, aboutData).user?.emailAddress ?? ""
@@ -57,10 +58,17 @@ final class GoogleDriveProvider: RemoteFileProvider {
         }
         try await credentials.persist()
 
-        let configured = connection.path.trimmingCharacters(in: .whitespacesAndNewlines)
-        let start = configured.isEmpty ? RemotePath.root : RemotePath(configured)
+        let start = Self.startingFolder(connection.path)
         guard let folder = try await lookup(start), folder.isFolder else { throw ProviderError.notFound(start.value) }
         return start
+    }
+
+    /// Sans dossier choisi, Fil s'ouvre dans Mon Drive. Un chemin qui ne commence pas par l'un des trois espaces
+    /// vient d'avant eux (Mon Drive était la racine) : il est rangé dans Mon Drive.
+    static func startingFolder(_ configured: String) -> RemotePath {
+        let path = RemotePath(configured.trimmingCharacters(in: .whitespacesAndNewlines))
+        if GoogleDriveSpace(path) != nil { return path }
+        return RemotePath(GoogleDriveSpace.myDrive.path.value + path.value)
     }
 
     /// Gmail ignore les points de l'identifiant : `ma.adresse@gmail.com` est `maadresse@gmail.com`.
@@ -78,7 +86,10 @@ final class GoogleDriveProvider: RemoteFileProvider {
     // MARK: Lecture
 
     func list(_ directory: RemotePath) async throws -> [RemoteFile] {
-        try await withItem(directory) { folder in
+        if directory.isRoot {
+            return GoogleDriveSpace.allCases.map { RemoteFile(name: $0.name, path: $0.path, kind: .directory) }
+        }
+        return try await withItem(directory) { folder in
             guard folder.isFolder else { throw ProviderError.notFound(directory.name) }
             return try await self.listChildren(of: directory, folder: folder).map { Self.file(for: $0, in: directory) }
         }
@@ -86,7 +97,7 @@ final class GoogleDriveProvider: RemoteFileProvider {
 
     func size(of path: RemotePath) async throws -> Int64? {
         // Le cache ne fait pas foi : la taille se relit chez Google.
-        guard let item = try await lookup(path, fresh: true) else { return nil }
+        guard let item = try await lookup(path, fresh: true), !item.isVirtual else { return nil }
         let url = GoogleDriveAPI.url("files/\(item.id)", [("fields", GoogleDriveAPI.itemFields + ",trashed")])
         let (data, response) = try await authorized { token in try await self.transport.send(Self.request("GET", url, token: token)) }
         struct Trashed: Decodable { let trashed: Bool? }
@@ -150,9 +161,7 @@ final class GoogleDriveProvider: RemoteFileProvider {
     // MARK: Écriture
 
     func upload(_ source: URL, to destination: RemotePath, resumingAt offset: Int64, progress: @escaping ProgressHandler) async throws {
-        let parentPath = destination.parent ?? .root
-        let parent = try await resolve(parentPath)
-        guard parent.isFolder else { throw ProviderError.notFound(parentPath.name) }
+        let parent = try await placingFolder(destination.parent ?? .root)
         let existing = try await lookup(destination, fresh: true)
         if let existing {
             if existing.isFolder { throw ProviderError.alreadyExists(destination.name) }
@@ -200,11 +209,20 @@ final class GoogleDriveProvider: RemoteFileProvider {
     }
 
     func move(_ source: RemotePath, to destination: RemotePath) async throws {
+        if let reason = Self.refusalToChange(source) { throw ProviderError.server(reason) }
         try await withItem(source) { item in
-            let from = try await self.resolve(source.parent ?? .root)
-            let toPath = destination.parent ?? .root
-            let to = try await self.resolve(toPath)
-            guard to.isFolder else { throw ProviderError.notFound(toPath.name) }
+            let fromPath = source.parent ?? .root, toPath = destination.parent ?? .root
+            let from = try await self.resolve(fromPath)
+            let to: GoogleDriveItem
+            if fromPath == toPath {
+                // Un renommage sur place, même dans « Partagés avec moi ».
+                to = from
+            } else {
+                if from.isVirtual {
+                    throw ProviderError.server("« \(source.name) » est partagé avec toi : Fil peut le renommer, pas le sortir de « \(GoogleDriveSpace.sharedWithMe.name) ». Copie-le plutôt.")
+                }
+                to = try await self.placingFolder(toPath)
+            }
             let replaced = try await self.lookup(destination, fresh: true)
             if replaced?.id == item.id { return }
             if replaced?.isFolder == true { throw ProviderError.alreadyExists(destination.name) }
@@ -225,9 +243,7 @@ final class GoogleDriveProvider: RemoteFileProvider {
     }
 
     func makeDirectory(_ path: RemotePath) async throws {
-        let parentPath = path.parent ?? .root
-        let parent = try await resolve(parentPath)
-        guard parent.isFolder else { throw ProviderError.notFound(parentPath.name) }
+        let parent = try await placingFolder(path.parent ?? .root)
         // Le Drive créerait un second dossier du même nom.
         if try await lookup(path, fresh: true) != nil { throw ProviderError.alreadyExists(path.name) }
         let (data, _) = try await send("POST", GoogleDriveAPI.url("files", [("fields", GoogleDriveAPI.itemFields)]), body: GoogleDriveAPI.json([
@@ -243,6 +259,10 @@ final class GoogleDriveProvider: RemoteFileProvider {
 
     /// Dans la corbeille de Google Drive, d'où l'on peut le récupérer pendant trente jours.
     func delete(_ file: RemoteFile) async throws {
+        if let reason = Self.refusalToChange(file.path) { throw ProviderError.server(reason) }
+        if file.path.parent == GoogleDriveSpace.sharedWithMe.path {
+            throw ProviderError.server("« \(file.name) » appartient à la personne qui l'a partagé : seule elle peut le supprimer. Fil n'y touche pas.")
+        }
         try await withItem(file.path) { item in
             try await self.trash(item, subject: file.name)
             await self.index.remove(file.path)
@@ -253,15 +273,44 @@ final class GoogleDriveProvider: RemoteFileProvider {
         _ = try await send("PATCH", GoogleDriveAPI.url("files/\(item.id)", [("fields", "id")]), body: GoogleDriveAPI.json(["trashed": true]), subject: subject)
     }
 
+    // MARK: Espaces
+
+    /// Le dossier où ranger un nouvel élément. Les dossiers inventés par Fil n'existent pas dans le Drive : rien n'y entre.
+    private func placingFolder(_ path: RemotePath) async throws -> GoogleDriveItem {
+        let folder = try await resolve(path)
+        guard folder.isFolder else { throw ProviderError.notFound(path.name) }
+        switch folder.id {
+        case GoogleDriveSpace.topID:
+            throw ProviderError.server("La racine de Google Drive ne contient que Mon Drive, Partagés avec moi et Drive partagés : ouvre l'un d'eux pour y déposer.")
+        case GoogleDriveSpace.sharedWithMe.folderID:
+            throw ProviderError.server("« \(GoogleDriveSpace.sharedWithMe.name) » ne reçoit rien directement : dépose dans un dossier partagé avec toi, ou dans Mon Drive.")
+        case GoogleDriveSpace.sharedDrives.folderID:
+            throw ProviderError.server("Fil ne crée pas de Drive partagé : ouvre l'un d'eux pour y déposer.")
+        default:
+            return folder
+        }
+    }
+
+    /// Les trois espaces et les Drive partagés eux-mêmes ne se renomment ni ne se suppriment depuis Fil.
+    static func refusalToChange(_ path: RemotePath) -> String? {
+        if path.components.count <= 1 {
+            return "« \(path.isRoot ? "Google Drive" : path.name) » fait partie de Google Drive : Fil ne le renomme ni ne le supprime."
+        }
+        if path.parent == GoogleDriveSpace.sharedDrives.path {
+            return "Fil ne renomme ni ne supprime un Drive partagé : fais-le depuis le site de Google Drive."
+        }
+        return nil
+    }
+
     // MARK: Chemins
 
     /// L'élément à ce chemin, `nil` s'il n'existe pas. Un raté relit le Drive : jamais de « absent » tiré du cache.
     private func lookup(_ path: RemotePath, fresh: Bool = false) async throws -> GoogleDriveItem? {
         if let cached = await index.item(at: path, maxAge: fresh ? freshness : nil) { return cached }
         guard let parentPath = path.parent, let parent = try await lookup(parentPath), parent.isFolder else { return nil }
-        if !GoogleDriveAPI.mayBeAlias(path.name) {
+        if !GoogleDriveAPI.mayBeAlias(path.name), let scope = Self.childrenQuery(of: parent, at: parentPath) {
             // Une seule question au Drive plutôt que tout le dossier : un envoi de mille fichiers n'en relit aucun.
-            let found = try await query("\(GoogleDriveAPI.literal(parent.contentID)) in parents and name = \(GoogleDriveAPI.literal(path.name)) and trashed = false", subject: path.name)
+            let found = try await query("\(scope.q) and name = \(GoogleDriveAPI.literal(path.name)) and trashed = false", corpora: scope.corpora, subject: path.name)
             guard let item = found.first(where: { $0.name == path.name }) else { return nil }
             await index.set(item, at: path)
             return item
@@ -271,7 +320,7 @@ final class GoogleDriveProvider: RemoteFileProvider {
     }
 
     private func resolve(_ path: RemotePath, fresh: Bool = false) async throws -> GoogleDriveItem {
-        guard let item = try await lookup(path, fresh: fresh) else { throw ProviderError.notFound(path.isRoot ? "Mon Drive" : path.name) }
+        guard let item = try await lookup(path, fresh: fresh) else { throw ProviderError.notFound(path.isRoot ? "Google Drive" : path.name) }
         return item
     }
 
@@ -287,12 +336,54 @@ final class GoogleDriveProvider: RemoteFileProvider {
     }
 
     private func listChildren(of directory: RemotePath, folder: GoogleDriveItem) async throws -> [GoogleDriveItem] {
-        let items = GoogleDriveAPI.disambiguated(try await query("\(GoogleDriveAPI.literal(folder.contentID)) in parents and trashed = false", subject: directory.isRoot ? "Mon Drive" : directory.name))
+        let found: [GoogleDriveItem]
+        if let scope = Self.childrenQuery(of: folder, at: directory) {
+            found = try await query("\(scope.q) and trashed = false", corpora: scope.corpora, subject: directory.name)
+        } else if folder.id == GoogleDriveSpace.sharedDrives.folderID {
+            found = try await sharedDrives()
+        } else {
+            found = []
+        }
+        let items = GoogleDriveAPI.disambiguated(found)
         await index.replaceChildren(of: directory, with: items)
         return items
     }
 
-    private func query(_ q: String, subject: String) async throws -> [GoogleDriveItem] {
+    /// Ce qui désigne les enfants d'un dossier dans une requête `files`, et où les chercher.
+    /// Google cherche par défaut dans Mon Drive et les fichiers partagés ; un Drive partagé se cherche à part.
+    static func childrenQuery(of folder: GoogleDriveItem, at path: RemotePath) -> (q: String, corpora: [(String, String)])? {
+        switch folder.id {
+        case GoogleDriveSpace.topID, GoogleDriveSpace.sharedDrives.folderID:
+            return nil
+        case GoogleDriveSpace.sharedWithMe.folderID:
+            return ("sharedWithMe = true", [])
+        default:
+            let q = "\(GoogleDriveAPI.literal(folder.contentID)) in parents"
+            if let drive = folder.driveID, !folder.isShortcut, GoogleDriveSpace(path) == .sharedDrives {
+                return (q, [("corpora", "drive"), ("driveId", drive)])
+            }
+            // Un dossier d'un Drive partagé atteint par un partage ou un raccourci : le Drive dont il vient n'est pas forcément le nôtre.
+            if folder.driveID != nil || folder.isShortcut { return (q, [("corpora", "allDrives")]) }
+            return (q, [])
+        }
+    }
+
+    private func sharedDrives() async throws -> [GoogleDriveItem] {
+        var drives: [GoogleDriveItem] = []
+        var pageToken: String?
+        repeat {
+            try Task.checkCancellation()
+            var parameters = [("pageSize", "100"), ("fields", "nextPageToken,drives(id,name)")]
+            if let pageToken { parameters.append(("pageToken", pageToken)) }
+            let (data, _) = try await send("GET", GoogleDriveAPI.url("drives", parameters, allDrives: false), subject: GoogleDriveSpace.sharedDrives.name)
+            let page = try decode(GoogleDriveAPI.DriveList.self, data)
+            drives += page.drives.map(GoogleDriveAPI.item(from:))
+            pageToken = page.nextPageToken
+        } while pageToken != nil
+        return drives.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private func query(_ q: String, corpora: [(String, String)], subject: String) async throws -> [GoogleDriveItem] {
         var items: [GoogleDriveItem] = []
         var pageToken: String?
         repeat {
@@ -303,7 +394,7 @@ final class GoogleDriveProvider: RemoteFileProvider {
                 ("pageSize", "1000"),
                 ("orderBy", "modifiedTime desc"),
                 ("includeItemsFromAllDrives", "true")
-            ]
+            ] + corpora
             if let pageToken { parameters.append(("pageToken", pageToken)) }
             let (data, _) = try await send("GET", GoogleDriveAPI.url("files", parameters), subject: subject)
             let page = try decode(GoogleDriveAPI.FileList.self, data)

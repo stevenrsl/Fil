@@ -85,16 +85,60 @@ struct GoogleDriveItem: Sendable, Equatable {
     let targetID: String?
     /// Document Google : format de l'export (Word, Excel, PowerPoint, PDF).
     let export: GoogleDriveAPI.Export?
+    /// Drive partagé qui le contient ; `nil` pour Mon Drive et ce qui vient d'un autre compte.
+    var driveID: String? = nil
 
     var contentID: String { targetID ?? id }
     var isFolder: Bool { mimeType == Self.folderType }
     var isShortcut: Bool { targetID != nil }
+    /// Dossier inventé par Fil : la racine, « Partagés avec moi », « Drive partagés ». Rien n'y est rangé dans le Drive.
+    var isVirtual: Bool { id.hasPrefix(GoogleDriveSpace.virtualPrefix) }
+
+    static func folder(id: String, name: String, driveID: String? = nil) -> GoogleDriveItem {
+        GoogleDriveItem(id: id, name: name, driveName: name, mimeType: folderType, size: nil, modifiedAt: nil, targetID: nil, export: nil, driveID: driveID)
+    }
+}
+
+/// Le Drive n'a pas de dossier commun au-dessus de Mon Drive, des fichiers partagés et des Drive partagés :
+/// Fil en fait trois dossiers à sa racine, comme le site de Google Drive.
+enum GoogleDriveSpace: CaseIterable {
+    case myDrive
+    case sharedWithMe
+    case sharedDrives
+
+    static let virtualPrefix = "fil:"
+    static let topID = "fil:racine"
+
+    var name: String {
+        switch self {
+        case .myDrive: "Mon Drive"
+        case .sharedWithMe: "Partagés avec moi"
+        case .sharedDrives: "Drive partagés"
+        }
+    }
+
+    var path: RemotePath { RemotePath.root.appending(name) }
+
+    /// Mon Drive a un vrai identifiant (`root` pour Google) ; les deux autres n'existent que dans Fil.
+    var folderID: String {
+        switch self {
+        case .myDrive: "root"
+        case .sharedWithMe: "fil:partages"
+        case .sharedDrives: "fil:drives"
+        }
+    }
+
+    /// L'espace d'un chemin ; `nil` pour la racine.
+    init?(_ path: RemotePath) {
+        guard let first = path.components.first, let space = Self.allCases.first(where: { $0.name == first }) else { return nil }
+        self = space
+    }
 }
 
 enum GoogleDriveAPI {
     static let base = "https://www.googleapis.com/drive/v3/"
     static let uploadBase = "https://www.googleapis.com/upload/drive/v3/"
-    static let itemFields = "id,name,mimeType,size,modifiedTime,shortcutDetails(targetId,targetMimeType)"
+    static let itemFields = "id,name,mimeType,size,modifiedTime,driveId,shortcutDetails(targetId,targetMimeType)"
 
     struct Export: Sendable, Equatable {
         let mimeType: String
@@ -126,6 +170,13 @@ enum GoogleDriveAPI {
         let size: String?
         let modifiedTime: String?
         let shortcutDetails: Shortcut?
+        var driveId: String? = nil
+    }
+
+    struct DriveList: Decodable {
+        struct Drive: Decodable { let id: String; let name: String }
+        let nextPageToken: String?
+        let drives: [Drive]
     }
 
     struct About: Decodable {
@@ -136,6 +187,18 @@ enum GoogleDriveAPI {
     struct Identifier: Decodable { let id: String }
 
     // MARK: Correspondance
+
+    /// Un Drive partagé, vu comme un dossier : son identifiant est celui de son dossier racine.
+    static func item(from drive: DriveList.Drive) -> GoogleDriveItem {
+        var item = GoogleDriveItem.folder(id: drive.id, name: displayName(drive.name), driveID: drive.id)
+        item.driveName = drive.name
+        return item
+    }
+
+    private static func displayName(_ name: String) -> String {
+        let shown = name.replacingOccurrences(of: "/", with: "∕")
+        return shown.isEmpty || shown == "." || shown == ".." ? "Sans nom" : shown
+    }
 
     static func item(from file: File) -> GoogleDriveItem? {
         var mimeType = file.mimeType
@@ -150,8 +213,7 @@ enum GoogleDriveAPI {
             guard let known = exports[mimeType] else { return nil }
             export = known
         }
-        var name = file.name.replacingOccurrences(of: "/", with: "∕")
-        if name.isEmpty || name == "." || name == ".." { name = "Sans nom" }
+        var name = displayName(file.name)
         if let export, !name.lowercased().hasSuffix("." + export.fileExtension) { name += "." + export.fileExtension }
         return GoogleDriveItem(
             id: file.id,
@@ -161,7 +223,8 @@ enum GoogleDriveAPI {
             size: export == nil && mimeType != GoogleDriveItem.folderType ? file.size.flatMap(Int64.init) : nil,
             modifiedAt: file.modifiedTime.flatMap(date),
             targetID: targetID,
-            export: export
+            export: export,
+            driveID: file.driveId
         )
     }
 
@@ -288,17 +351,21 @@ actor GoogleDriveIndex {
         let seen: ContinuousClock.Instant
     }
 
-    private var root = GoogleDriveItem(id: "root", name: "/", driveName: "", mimeType: GoogleDriveItem.folderType, size: nil, modifiedAt: nil, targetID: nil, export: nil)
+    /// La racine et ses trois espaces : connus d'avance, jamais oubliés.
+    private var fixed: [RemotePath: GoogleDriveItem] = Dictionary(uniqueKeysWithValues:
+        [(RemotePath.root, GoogleDriveItem.folder(id: GoogleDriveSpace.topID, name: "Google Drive"))]
+            + GoogleDriveSpace.allCases.map { ($0.path, GoogleDriveItem.folder(id: $0.folderID, name: $0.name)) }
+    )
     private var entries: [RemotePath: Entry] = [:]
 
-    func setRoot(id: String) {
-        root = GoogleDriveItem(id: id, name: "/", driveName: "", mimeType: GoogleDriveItem.folderType, size: nil, modifiedAt: nil, targetID: nil, export: nil)
+    func setMyDrive(id: String) {
+        fixed[GoogleDriveSpace.myDrive.path] = GoogleDriveItem.folder(id: id, name: GoogleDriveSpace.myDrive.name)
     }
 
     /// `maxAge` : au-delà, l'entrée ne sert plus. Le Drive sert encore un fichier mis à la corbeille ailleurs :
     /// un identifiant trop vieux pourrait livrer l'ancien contenu d'un chemin réécrit depuis.
     func item(at path: RemotePath, maxAge: Duration? = nil) -> GoogleDriveItem? {
-        if path.isRoot { return root }
+        if let item = fixed[path] { return item }
         guard let entry = entries[path] else { return nil }
         if let maxAge, ContinuousClock.now - entry.seen > maxAge { return nil }
         return entry.item
