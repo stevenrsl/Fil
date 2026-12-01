@@ -292,7 +292,10 @@ final class TransferQueue {
         if let index = items.firstIndex(where: { $0.id == id }) {
             items[index].state = state
             items[index].finishedAt = .now
-            if state == .done, let total = items[index].totalBytes {
+            if state == .done, items[index].totalBytes != nil || items[index].transferredBytes > 0 {
+                // Taille inconnue d'avance (un document Google exporté) : ce qui est arrivé fait foi.
+                let total = max(items[index].totalBytes ?? 0, items[index].transferredBytes)
+                items[index].totalBytes = total
                 items[index].transferredBytes = total
             }
             items[index].resumeNote = (state != .done && resumable) ? resumeNote(for: items[index], ledger: jobs[id]?.ledger) : nil

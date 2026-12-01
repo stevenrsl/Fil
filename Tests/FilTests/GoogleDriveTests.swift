@@ -781,3 +781,73 @@ private extension Data {
     }
 }
 
+/// Un serveur HTTP en mémoire pour le vrai transport : le corps arrive en plusieurs morceaux.
+private final class ChunkedStub: URLProtocol {
+    nonisolated(unsafe) static var body = Data()
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let body = Self.body
+        let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Length": String(body.count)])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        for start in stride(from: 0, to: body.count, by: 64 * 1024) {
+            client?.urlProtocol(self, didLoad: body.subdata(in: start..<min(start + 64 * 1024, body.count)))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
+}
+
+final class GoogleTransportTests: XCTestCase {
+    private func transport() -> GoogleURLSessionTransport {
+        let configuration = GoogleURLSessionTransport.configuration()
+        configuration.protocolClasses = [ChunkedStub.self]
+        return GoogleURLSessionTransport(configuration: configuration)
+    }
+
+    /// La progression arrive pendant le téléchargement, pas seulement à la fin (vu en usage réel : 1,47 Go à « 0 octet »).
+    func testDownloadReportsProgressAsBytesArrive() async throws {
+        let body = Data((0..<(1 << 20)).map { UInt8($0 % 251) })
+        ChunkedStub.body = body
+        let seen = SavedTokens()
+        let (file, response) = try await transport().download(URLRequest(url: URL(string: "https://www.googleapis.com/drive/v3/files/x?alt=media")!), resumingAt: 0) { seen.save(String($0)) }
+        defer { try? FileManager.default.removeItem(at: file) }
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(try Data(contentsOf: file), body)
+        let values = seen.values.compactMap(Int64.init)
+        XCTAssertGreaterThan(values.count, 1, "une seule annonce, c'est la fin : rien pendant le transfert")
+        XCTAssertTrue(values.contains { $0 > 0 && $0 < Int64(body.count) })
+        XCTAssertEqual(values.last, Int64(body.count))
+    }
+
+    func testUploadReturnsTheResponseBody() async throws {
+        ChunkedStub.body = Data(#"{"id":"f1"}"#.utf8)
+        let folder = try makeTemporaryFolder()
+        let source = folder.appendingPathComponent("a.txt")
+        try Data("contenu".utf8).write(to: source)
+        var request = URLRequest(url: URL(string: "https://upload.fake/session/1")!)
+        request.httpMethod = "PUT"
+        let (data, response) = try await transport().upload(request, fromFile: source) { _ in }
+        XCTAssertEqual(response.statusCode, 200)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), #"{"id":"f1"}"#)
+    }
+}
+
+/// Un document Google exporté n'a pas de taille connue d'avance : une fois arrivé, c'est sa vraie taille qui s'affiche.
+@MainActor
+final class UnknownSizeDownloadTests: XCTestCase {
+    func testFinishedDownloadShowsWhatArrived() async throws {
+        let provider = MockProvider(files: ["/Compte rendu.docx": "contenu exporté"])
+        let queue = TransferQueue()
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        _ = queue.download([RemoteFile(name: "Compte rendu.docx", path: RemotePath("/Compte rendu.docx"), kind: .file)], via: provider, into: folder)
+        await waitUntil("terminé") { queue.items.first?.state == .done }
+        let expected = Int64("contenu exporté".utf8.count)
+        XCTAssertEqual(queue.items[0].totalBytes, expected)
+        XCTAssertTrue(queue.items[0].phrase(now: .now).contains(Format.bytes(expected)), queue.items[0].phrase(now: .now))
+    }
+}

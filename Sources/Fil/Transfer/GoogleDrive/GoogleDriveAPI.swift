@@ -11,19 +11,32 @@ protocol GoogleDriveTransport: Sendable {
 }
 
 final class GoogleURLSessionTransport: GoogleDriveTransport {
+    /// Requêtes courtes, par les méthodes `async` d'URLSession.
     private let session: URLSession
+    /// Téléchargements et envois : la progression n'arrive qu'au délégué de session, jamais à un délégué
+    /// par tâche (comme pour WebDAV). Sans lui, un fichier de 1,5 Go restait à « 0 octet » jusqu'à la fin.
+    private let transferSession: URLSession
+    private let relay = GoogleSessionRelay()
 
-    init() {
+    init(configuration: URLSessionConfiguration = GoogleURLSessionTransport.configuration()) {
+        session = URLSession(configuration: configuration)
+        transferSession = URLSession(configuration: configuration, delegate: relay, delegateQueue: nil)
+    }
+
+    static func configuration() -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
         configuration.httpMaximumConnectionsPerHost = 6
         configuration.httpCookieStorage = nil
         configuration.urlCache = nil
         configuration.urlCredentialStorage = nil
-        session = URLSession(configuration: configuration)
+        return configuration
     }
 
-    deinit { session.finishTasksAndInvalidate() }
+    deinit {
+        session.finishTasksAndInvalidate()
+        transferSession.finishTasksAndInvalidate()
+    }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
@@ -32,38 +45,88 @@ final class GoogleURLSessionTransport: GoogleDriveTransport {
     }
 
     func download(_ request: URLRequest, resumingAt offset: Int64, progress: @escaping ProgressHandler) async throws -> (URL, HTTPURLResponse) {
-        let (location, response) = try await session.download(for: request, delegate: GoogleTransferProgress(progress, offset: offset))
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (location, http)
+        let result = try await relay.run(transferSession.downloadTask(with: request), offset: offset, progress: progress)
+        guard let http = result.response as? HTTPURLResponse, let file = result.file else {
+            if let file = result.file { try? FileManager.default.removeItem(at: file) }
+            throw URLError(.badServerResponse)
+        }
+        return (file, http)
     }
 
     func upload(_ request: URLRequest, fromFile file: URL, progress: @escaping ProgressHandler) async throws -> (Data, HTTPURLResponse) {
-        let (data, response) = try await session.upload(for: request, fromFile: file, delegate: GoogleTransferProgress(progress, offset: 0))
-        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
-        return (data, http)
+        let result = try await relay.run(transferSession.uploadTask(with: request, fromFile: file), offset: 0, progress: progress)
+        guard let http = result.response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        return (result.body, http)
     }
 }
 
-private final class GoogleTransferProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let progress: ProgressHandler
-    private let offset: Int64
+/// Délégué de la session des transferts : progression, corps des réponses d'envoi, fichier reçu.
+private final class GoogleSessionRelay: NSObject, URLSessionDataDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
+    struct Result {
+        let response: URLResponse
+        /// Téléchargement : le corps reçu, déjà sorti du dossier temporaire d'URLSession, quel que soit le statut.
+        let file: URL?
+        let body: Data
+    }
 
-    init(_ progress: @escaping ProgressHandler, offset: Int64) {
-        self.progress = progress
-        self.offset = offset
+    private struct Pending {
+        let continuation: CheckedContinuation<Result, Error>
+        let offset: Int64
+        let progress: ProgressHandler
+        var file: URL?
+        var body = Data()
+        var moveError: Error?
+    }
+
+    private let lock = NSLock()
+    private var pending: [Int: Pending] = [:]
+
+    func run(_ task: URLSessionTask, offset: Int64, progress: @escaping ProgressHandler) async throws -> Result {
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.withLock { pending[task.taskIdentifier] = Pending(continuation: continuation, offset: offset, progress: progress) }
+                task.resume()
+            }
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
+        guard let entry = lock.withLock({ pending[downloadTask.taskIdentifier] }) else { return }
+        // Une réponse 206 ne contient que la suite : la progression compte depuis le début du fichier.
         let resumed = (downloadTask.response as? HTTPURLResponse)?.statusCode == 206
-        progress((resumed ? offset : 0) + totalBytesWritten)
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        // `download(for:delegate:)` rend lui-même le fichier.
+        entry.progress((resumed ? entry.offset : 0) + totalBytesWritten)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64, totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        progress(totalBytesSent)
+        lock.withLock { pending[task.taskIdentifier]?.progress }?(totalBytesSent)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.withLock { pending[dataTask.taskIdentifier]?.body.append(data) }
+    }
+
+    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
+        // Le fichier temporaire disparaît au retour de cette méthode : on le range tout de suite.
+        let kept = FileManager.default.temporaryDirectory.appendingPathComponent("fil-google-\(UUID().uuidString)")
+        do {
+            try FileManager.default.moveItem(at: location, to: kept)
+            lock.withLock { pending[downloadTask.taskIdentifier]?.file = kept }
+        } catch {
+            lock.withLock { pending[downloadTask.taskIdentifier]?.moveError = error }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard let entry = lock.withLock({ pending.removeValue(forKey: task.taskIdentifier) }) else { return }
+        let failure: Error? = error ?? entry.moveError ?? (task.response == nil ? URLError(.badServerResponse) : nil)
+        if let failure {
+            if let file = entry.file { try? FileManager.default.removeItem(at: file) }
+            entry.continuation.resume(throwing: (failure as? URLError)?.code == .cancelled ? CancellationError() : failure)
+        } else {
+            entry.continuation.resume(returning: Result(response: task.response!, file: entry.file, body: entry.body))
+        }
     }
 }
 

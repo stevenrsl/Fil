@@ -154,6 +154,8 @@ enum TransferRunner {
         }
 
         let received = LocalFile.size(of: reserved.partial) ?? 0
+        // Une taille inconnue d'avance (document Google exporté) se lit ici, une fois tout arrivé.
+        progress.settle(received)
         if let expected = file.byteCount, received < expected {
             // Un fichier qui a rétréci depuis le listing n'est pas une erreur : le serveur fait foi.
             let current = try? await provider.size(of: file.path)
@@ -463,5 +465,7 @@ struct FileProgress: Sendable {
     var slot = 0
 
     @Sendable func bytes(_ bytes: Int64) { report(.bytes(tally.update(slot, to: bytes))) }
+    /// Ce qui est vraiment arrivé, toujours transmis : la dernière annonce du fournisseur a pu être écartée par la limite.
+    func settle(_ bytes: Int64) { report.settle(tally.update(slot, to: bytes)) }
     func resumed(_ bytes: Int64) { report(.resumed(bytes: tally.update(slot, to: bytes))) }
 }
