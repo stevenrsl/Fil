@@ -155,7 +155,7 @@ struct ConnectionPage: View {
         case .webdav:
             Text("Connexion HTTPS. La racine est le chemin WebDAV du serveur, par exemple /remote.php/dav/files/moi pour Nextcloud. Un certificat auto-signé peut être approuvé après vérification de son empreinte.")
         case .kdrive:
-            Text("Indique l'identifiant de ton kDrive (les chiffres de son adresse) et ton e-mail Infomaniak. Avec la double authentification, crée un mot de passe d'application.")
+            Text("Indique l'identifiant de ton kDrive (les chiffres de son adresse) et ton e-mail Infomaniak. Avec la double authentification, crée un mot de passe d'application. Les dossiers de l'organisation sont dans « Common documents » ; un autre kDrive demande une autre connexion. Ce que d'autres te partagent n'est pas encore accessible depuis Fil.")
         case .ftp, .ftps, .sftp, .protonDrive, .mega, .googleDrive:
             Text(proto.unavailableReason ?? "")
         }

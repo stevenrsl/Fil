@@ -118,7 +118,7 @@ final class WebDAVProvider: RemoteFileProvider {
         var request = makeRequest(url(for: destination, directory: false), method: "PUT")
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let response = try await run(transferSession.uploadTask(with: request, fromFile: source), destination: nil, progress: progress)
-        try check(response, subject: destination.name)
+        try explainingKDriveRefusal(writingIn: destination.parent ?? .root) { try check(response, subject: destination.name) }
     }
 
     func size(of path: RemotePath) async throws -> Int64? {
@@ -151,12 +151,13 @@ final class WebDAVProvider: RemoteFileProvider {
     }
 
     func move(_ source: RemotePath, to destination: RemotePath) async throws {
+        if let reason = kDriveRefusalToChange(source) { throw ProviderError.server(reason) }
         var request = makeRequest(url(for: source, directory: false), method: "MOVE")
         request.setValue(url(for: destination, directory: false).absoluteString, forHTTPHeaderField: "Destination")
         // MOVE remplace atomiquement côté serveur : pas de mise de côté à faire ici.
         request.setValue("T", forHTTPHeaderField: "Overwrite")
         let (_, response) = try await send(request)
-        try check(response, subject: destination.name)
+        try explainingKDriveRefusal(writingIn: destination.parent ?? .root) { try check(response, subject: destination.name) }
     }
 
     func makeDirectory(_ path: RemotePath) async throws {
@@ -166,9 +167,33 @@ final class WebDAVProvider: RemoteFileProvider {
     }
 
     func delete(_ file: RemoteFile) async throws {
+        if let reason = kDriveRefusalToChange(file.path) { throw ProviderError.server(reason) }
         // DELETE sur une collection est récursif par définition (RFC 4918, 9.6.1).
         let (_, response) = try await send(makeRequest(url(for: file.path, directory: file.isDirectory), method: "DELETE"))
         try check(response, subject: file.name)
+    }
+
+    // MARK: kDrive
+
+    /// Chemin depuis la racine du serveur : la racine WebDAV de la connexion peut déjà être un sous-dossier.
+    private func serverPath(_ path: RemotePath) -> RemotePath {
+        RemotePath(rootPath + path.value)
+    }
+
+    private func kDriveRefusalToChange(_ path: RemotePath) -> String? {
+        connection.protocol == .kdrive ? KDriveLayout.refusalToChange(serverPath(path)) : nil
+    }
+
+    /// Un 403 de kDrive à sa racine ou dans un dossier de base devient une phrase qui dit où déposer.
+    private func explainingKDriveRefusal(writingIn parent: RemotePath, _ check: () throws -> Void) throws {
+        do {
+            try check()
+        } catch ProviderError.accessDenied(let subject) {
+            guard connection.protocol == .kdrive, let reason = KDriveLayout.refusedWrite(in: serverPath(parent)) else {
+                throw ProviderError.accessDenied(subject)
+            }
+            throw ProviderError.server(reason)
+        }
     }
 
     // MARK: Mécanique

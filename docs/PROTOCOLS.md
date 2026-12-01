@@ -22,6 +22,8 @@ Tous les fournisseurs respectent `RemoteFileProvider`. Ils n'exposent aucun type
 
 **WebDAV** (`Transfer/WebDAV/`). `PROPFIND` profondeur 1, espaces de noms traités, seules les propriétés en 2xx retenues. La racine WebDAV de la connexion est la limite de navigation. `DELETE` récursif natif, `MKCOL` pour les dossiers.
 
+**kDrive** (même fournisseur WebDAV, `https://<identifiant>.connect.kdrive.infomaniak.com`). Les dossiers de l'organisation sont dans « Common documents », à la racine. Les dossiers de base de kDrive (`Private`, `Common documents`, `Shared`) ne se renomment ni ne se suppriment depuis Fil ; un refus d'écrire à la racine ou dans l'un d'eux dit où déposer. « Partagés avec moi » n'est pas atteignable par WebDAV. Un kDrive par connexion.
+
 ## Envoi atomique et reprise, par protocole
 
 | | Taille | Renommage (remplace) | Reprise de téléchargement | Reprise d'envoi |
