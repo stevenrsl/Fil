@@ -194,6 +194,31 @@ final class MegaTests: XCTestCase {
         XCTAssertEqual(seen.withLock { $0 }, [500, 1_600, 2_000, 2_000])
     }
 
+    /// MEGAcmd coupe sa liste à 10 transferts : un envoi en cours caché derrière des envois terminés
+    /// n'est pas fini pour autant, et Fil demande toute la liste.
+    func testUploadHiddenBehindATruncatedListingIsStillFollowed() async throws {
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("FilMega-\(UUID().uuidString)")
+        try Data(count: 2_000).write(to: source)
+        defer { try? FileManager.default.removeItem(at: source) }
+        let polls = OSAllocatedUnfairLock(initialState: 0)
+        let fake = FakeMega { command, arguments in
+            switch command {
+            case "put": return ok("Upload started: Tag = 42\n")
+            case "transfers":
+                XCTAssertTrue(arguments.contains("--limit=\(MegaProvider.listingLimit)"))
+                let n = polls.withLock { $0 += 1; return $0 }
+                let finished = (1...10).map { "\($0)|100.00% of 1 MB|COMPLETED" }.joined(separator: "\n")
+                return n < 6
+                    ? ok(" ...  Showing first 10 transfers ...\nTAG|PROGRESS|STATE\n" + finished)
+                    : ok("TAG|PROGRESS|STATE\n42|100.00% of 1.95 KB|COMPLETED\n" + finished)
+            case "ls": return ok("----  1  2000  2026-11-27T09:00:00  a.bin.filpart\n")
+            default: return ok()
+            }
+        }
+        try await MegaProvider(connection: connection, password: "", runner: fake, poll: .milliseconds(5)).upload(source, to: RemotePath("/a.bin.filpart"), resumingAt: 0) { _ in }
+        XCTAssertEqual(polls.withLock { $0 }, 6)
+    }
+
     func testFailedTransferAndShortArrivalAreErrors() async throws {
         let source = FileManager.default.temporaryDirectory.appendingPathComponent("FilMega-\(UUID().uuidString)")
         try Data(count: 2_000).write(to: source)

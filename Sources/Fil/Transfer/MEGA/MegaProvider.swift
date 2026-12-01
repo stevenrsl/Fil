@@ -121,8 +121,10 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
             var missing = 0
             while true {
                 try await Task.sleep(for: poll)
-                let listing = try await runner.run("transfers", [direction, "--show-completed", "--output-cols=TAG,PROGRESS,STATE", "--col-separator=|"], timeout: Self.check)
+                let listing = try await runner.run("transfers", [direction, "--show-completed", "--limit=\(Self.listingLimit)", "--output-cols=TAG,PROGRESS,STATE", "--col-separator=|"], timeout: Self.check)
                 guard let row = Self.transfers(from: listing.standardOutput).first(where: { $0.tag == tag }) else {
+                    // Une liste tronquée par MEGAcmd ne dit rien de ce transfert : on ne conclut pas.
+                    if Self.isTruncated(listing.standardOutput + "\n" + listing.errorOutput) { continue }
                     // Sorti de la liste : l'appelant vérifie ce qui est arrivé.
                     missing += 1
                     if missing >= 3 { return }
@@ -200,6 +202,15 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
     }
 
     // MARK: Lecture des sorties de MEGAcmd
+
+    /// `mega-transfers` n'affiche que les 10 premiers transferts sans `--limit`, terminés compris : un envoi
+    /// en cours disparaissait derrière eux et Fil le croyait fini (vu en usage réel, 29 nov. 2026).
+    static let listingLimit = 100_000
+
+    /// « ...  Showing first 10 transfers ... » : MEGAcmd a coupé la liste.
+    static func isTruncated(_ output: String) -> Bool {
+        output.range(of: "showing first", options: .caseInsensitive) != nil
+    }
 
     /// « Upload started: Tag = 42 » → « 42 ».
     static func tag(from output: String) -> String? {
