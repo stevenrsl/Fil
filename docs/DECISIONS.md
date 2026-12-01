@@ -1,5 +1,17 @@
 # Décisions
 
+## 2026-12-01 · Deux modes sur les couleurs de l'année Pantone : Nuage (2026) et Embruns (2027)
+
+**Décision.** [`ThemeID`](../Sources/Fil/Model/ThemeID.swift) gagne `nuage` et `embruns`, rangés avant Net ; leurs couleurs vivent dans [`PaletteSet`](../Sources/Fil/Design/Theme.swift), avec les mêmes dix-sept jetons que les autres modes, en clair et en sombre.
+- **Nuage** part de PANTONE 11-4201 Cloud Dancer (#F0EEE9), couleur de l'année 2026. Un blanc ne fait pas un accent : il devient le fond en clair et le texte du bouton principal, puis l'encre et le bouton principal en sombre. En clair, le bouton prend un gris d'orage bleuté (#46525F, 6,9:1 avec son texte), assez différent du graphite d'Ardoise.
+- **Embruns** part de PANTONE 14-4812 Aqua Splash (#85CED1), couleur de l'année 2027, annoncée par Pantone le 2026-12-01. Tel quel, c'est le bouton principal et la barre de progression en sombre (8,4:1 avec son texte sombre). En clair, il tomberait à 1,7:1 contre le fond : le bouton prend la même teinte assombrie (#1D7175, 5,5:1 avec son texte blanc), l'aqua reste dans les fonds et les lavis.
+
+Les noms affichés sont des mots français ordinaires, pas les noms déposés de Pantone, pour ne pas ressembler à une marque ; la référence Pantone est dans les commentaires du code et ici. [`ThemeContrastTests`](../Tests/FilTests/ThemeTests.swift) vérifie les deux modes comme les autres (toutes les paires, aucune exception) et fige les valeurs Pantone là où elles servent telles quelles.
+
+**Pourquoi.** Demandé : des modes graphiques sur les couleurs de l'année 2026 et 2027. Sources : pantone.com, page [Color of the Year 2026](https://www.pantone.com/na/en-us/color-of-the-year/2026) (qui se dessine elle-même avec `--cloud-dancer: #F0EEE9`), [communiqué 2027](https://www.pantone.com/na/en-us/articles/press-releases/pantone-announces-color-of-the-year-2027-aqua-splash) et page [Color of the Year 2027](https://www.pantone.com/na/en-us/color-of-the-year/2027) (dégradé qui finit sur `#85ced1`). Les fiches Pantone Connect (`/connect/11-4201-TCX`, `/connect/14-4812-TCX`) cachent l'hexadécimal derrière un abonnement ; les sites de conversion donnent les mêmes valeurs (le guide papier TPG d'Aqua Splash dit #85D0D1, Fil garde la valeur TCX du site de Pantone).
+
+**Limites connues.** Les valeurs sRGB de Pantone sont des approximations écran. Pas encore regardés à l'écran (voir `docs/NEXT.md`).
+
 ## 2026-12-01 · kDrive : dossiers de base gardés, espaces partagés par WebDAV tels quels
 
 **Décision.** Pas d'espaces inventés pour kDrive, contrairement à Google Drive : par WebDAV, kDrive montre déjà les dossiers de l'organisation comme un dossier ordinaire, « Common documents » (« Dossiers de l'organisation » sur le site), à sa racine. [`KDriveLayout`](../Sources/Fil/Transfer/WebDAV/KDriveLayout.swift) connaît ses dossiers de base (`Private`, `Common documents`, `Shared`, toujours en anglais) : [`WebDAVProvider`](../Sources/Fil/Transfer/WebDAV/WebDAVProvider.swift) refuse de les renommer ou de les supprimer, avant toute requête, et un 403 de kDrive à sa racine ou dans l'un d'eux devient une phrase qui dit où déposer. Le chemin compté est celui du serveur, racine WebDAV de la connexion comprise. Un compte avec plusieurs kDrive : une connexion par kDrive, comme aujourd'hui (l'identifiant fait partie de l'adresse). La note de la page de connexion le dit, Mac et iOS.

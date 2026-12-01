@@ -67,6 +67,18 @@ final class ThemeContrastTests: XCTestCase {
         }
     }
 
+    /// Nuage et Embruns portent les couleurs de l'année Pantone 2026 et 2027 : la référence ne dérive pas sans qu'on le voie.
+    func testPantoneModesKeepTheirReferenceColor() {
+        let cloudDancer: UInt32 = 0xF0EEE9 // PANTONE 11-4201 Cloud Dancer
+        XCTAssertEqual(PaletteSet.nuage.ground.light, cloudDancer)
+        XCTAssertEqual(PaletteSet.nuage.onAccent.light, cloudDancer)
+        XCTAssertEqual(PaletteSet.nuage.ink.dark, cloudDancer)
+        XCTAssertEqual(PaletteSet.nuage.accent.dark, cloudDancer)
+        let aquaSplash: UInt32 = 0x85CED1 // PANTONE 14-4812 Aqua Splash
+        XCTAssertEqual(PaletteSet.embruns.accent.dark, aquaSplash)
+        XCTAssertEqual(PaletteSet.embruns.progress.dark, aquaSplash)
+    }
+
     private func contrast(_ a: Shade, _ b: Shade, dark: Bool) -> Double {
         let la = luminance(dark ? a.dark : a.light), lb = luminance(dark ? b.dark : b.light)
         return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)

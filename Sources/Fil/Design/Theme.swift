@@ -36,6 +36,8 @@ extension ThemeID {
         case .lin: .lin
         case .mousse: .mousse
         case .prune: .prune
+        case .nuage: .nuage
+        case .embruns: .embruns
         }
     }
 }
@@ -108,6 +110,27 @@ extension PaletteSet {
         accent: Shade(0x6B3F7E, 0xC59ADB), onAccent: Shade(0xFAF5FC, 0x241330), accentWash: Shade(0xE9DDEE, 0x352641), accentInk: Shade(0x6B3F7E, 0xD4AEE6),
         alert: Shade(0xA3302F, 0xF08C86), alertWash: Shade(0xF5E0DF, 0x3B1B1C), caution: Shade(0x765810, 0xE3C47A),
         success: Shade(0x2F6A47, 0x8DD0A6), progress: Shade(0x7D4C91, 0xC59ADB), selection: Shade(0xE5D7EC, 0x3C2B48)
+    )
+    /// Couleur de l'année Pantone 2026 : PANTONE 11-4201 Cloud Dancer, #F0EEE9 (pantone.com).
+    /// Un blanc ne tient pas comme accent : il devient le fond en clair, puis l'encre et le bouton principal en sombre.
+    /// En clair, le bouton prend un gris d'orage bleuté, son texte reste Cloud Dancer.
+    static let nuage = PaletteSet(
+        ground: Shade(0xF0EEE9, 0x1A1917), groundSunk: Shade(0xE5E2DA, 0x131211), surface: Shade(0xFAF9F6, 0x23221F),
+        ink: Shade(0x24231F, 0xF0EEE9), inkSoft: Shade(0x55524B, 0xC2BEB5), inkFaint: Shade(0x67635B, 0xA29E95), hairline: Shade(0xD6D2C8, 0x3A3833),
+        accent: Shade(0x46525F, 0xF0EEE9), onAccent: Shade(0xF0EEE9, 0x1F1E1B), accentWash: Shade(0xDFE2E5, 0x2F333A), accentInk: Shade(0x3C4754, 0xD3DCE6),
+        alert: Shade(0xA3322A, 0xF08C80), alertWash: Shade(0xF5E2DF, 0x3A1D1A), caution: Shade(0x735810, 0xE3C27A),
+        success: Shade(0x2F6B3E, 0x8CCB98), progress: Shade(0x46525F, 0xD9D5CC), selection: Shade(0xDCDFE3, 0x363A41)
+    )
+
+    /// Couleur de l'année Pantone 2027 : PANTONE 14-4812 Aqua Splash, #85CED1 (pantone.com).
+    /// Tel quel, c'est le bouton principal en sombre. En clair il tomberait à 1,7:1 contre le fond :
+    /// le bouton y prend la même teinte assombrie (#1D7175), et l'aqua ne reste que dans les fonds et les lavis.
+    static let embruns = PaletteSet(
+        ground: Shade(0xE9F3F3, 0x0E1A1B), groundSunk: Shade(0xDCEBEB, 0x0A1314), surface: Shade(0xF7FBFB, 0x152425),
+        ink: Shade(0x122728, 0xE4F2F2), inkSoft: Shade(0x40585A, 0xB0C9CA), inkFaint: Shade(0x526B6D, 0x91ADAE), hairline: Shade(0xC6DCDD, 0x253A3C),
+        accent: Shade(0x1D7175, 0x85CED1), onAccent: Shade(0xF4FBFB, 0x0B2B2D), accentWash: Shade(0xD2ECED, 0x1B3A3C), accentInk: Shade(0x17666A, 0x9EDCDE),
+        alert: Shade(0xA3352E, 0xF08C84), alertWash: Shade(0xF5E1DD, 0x3A1B19), caution: Shade(0x765A10, 0xE2C47C),
+        success: Shade(0x2B6A3C, 0x8FD3A2), progress: Shade(0x1D7175, 0x85CED1), selection: Shade(0xCDE8E9, 0x1F4143)
     )
 }
 
