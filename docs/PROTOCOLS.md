@@ -8,7 +8,7 @@
 | 4 | kDrive | WebDAV d'abord | en place, non éprouvé sur kDrive réel | limites et authentification propres à kDrive |
 | 5 | Proton Drive | processus CLI officiel, téléchargé et vérifié par Fil | première intégration | évolution du CLI, sandbox, progrès CLI |
 | — | MEGA | MEGAcmd officiel, installé et vérifié par Fil | en place, testé avec un faux MEGAcmd | format des sorties de MEGAcmd |
-| — | Google Drive | API Drive v3 par URLSession, OAuth PKCE | en place, testé avec un faux Google | jetons de sept jours d'un projet « en test », audit de la portée `drive` |
+| — | Google Drive | API Drive v3 par URLSession, OAuth PKCE | en place, autorisation, liste et transfert vus sur un vrai compte | jetons de sept jours d'un projet « en test », audit de la portée `drive` |
 
 Tous les fournisseurs respectent `RemoteFileProvider`. Ils n'exposent aucun type de bibliothèque au modèle ni aux vues, traduisent leurs erreurs en `ProviderError` lisibles et s'annulent par l'annulation de la tâche Swift.
 
