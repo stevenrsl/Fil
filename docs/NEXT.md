@@ -66,6 +66,7 @@ Ce qui manque, par ordre d'intérêt pour le moment d'usage (3 h du matin : choi
 
 ## iOS
 
+- **En pause, à refondre** (décision du 2026-12-02) : le travail se concentre sur le Mac. Les pages iOS seront repensées en entier plutôt que corrigées une à une ; les points ci-dessous servent d'inventaire pour cette refonte. D'ici là, la cible doit seulement continuer à compiler (`IOSProjectTests`, build simulateur).
 - **Jamais lancé.** La cible iOS compile pour le simulateur (`xcodebuild -scheme Fil -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build`, vérifié le 29 octobre 2026), mais n'a été lancée ni sur simulateur ni sur un iPhone : première chose à faire.
 - **Transferts en arrière-plan : vérifier sur un iPhone.** Lancer un gros envoi et un dossier, verrouiller, attendre la notification ; vérifier que le renommage `.filpart` passe au réveil, qu'iOS enchaîne les fichiers d'un dossier (il peut les espacer), qu'un défi d'authentification ou un certificat épinglé ne bloque pas Fil suspendu, et que les sessions orphelines se soldent après un Fil tué. La progression n'avance pas pendant que Fil dort : elle reprend au retour.
 - **Reprendre après un Fil tué.** Aujourd'hui, les fichiers que la session d'arrière-plan termine pour un Fil disparu sont jetés. Rattacher une session orpheline à une file reconstruite demanderait de persister la file (voir « Reprise entre deux sessions »).
