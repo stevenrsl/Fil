@@ -1,5 +1,13 @@
 # Décisions
 
+## 2026-12-01 · L'app iPhone et iPad prend l'identifiant `eu.stevenrsl.fil`
+
+**Décision.** [`iOS/Fil.xcodeproj`](../iOS/Fil.xcodeproj/project.pbxproj) passe de `com.fil.app` à `eu.stevenrsl.fil`. Le Mac garde `com.fil.app` ([`Support/Info.plist`](../Support/Info.plist)) : ses préférences et ses accès au trousseau restent en place. Le service Keychain `com.fil.connections` ne change pas.
+
+**Pourquoi.** Apple refuse d'enregistrer `com.fil.app` pour l'équipe de développement : l'identifiant appartient déjà à un autre développeur. `eu.stevenrsl.fil` suit le préfixe des autres apps de l'équipe (Cairn, Journal) et y était déjà enregistré par une ancienne copie de Fil sur l'iPhone ; un profil gratuit n'accepte que trois apps à la fois sur un appareil. Sans identifiant enregistré, pas de profil, donc pas d'installation sur un iPhone. Le Mac signé « Apple Development » sans profil n'en a pas besoin.
+
+**Limites connues.** Les deux apps n'ont plus le même identifiant : une future distribution du Mac (Developer ID, notarisation) devra aussi quitter `com.fil.app`, et le client OAuth Google de type iOS, créé pour `com.fil.app`, devra être refait pour `eu.stevenrsl.fil` quand Google Drive arrivera sur iPhone.
+
 ## 2026-12-01 · Deux modes sur les couleurs de l'année Pantone : Nuage (2026) et Embruns (2027)
 
 **Décision.** [`ThemeID`](../Sources/Fil/Model/ThemeID.swift) gagne `nuage` et `embruns`, rangés avant Net ; leurs couleurs vivent dans [`PaletteSet`](../Sources/Fil/Design/Theme.swift), avec les mêmes dix-sept jetons que les autres modes, en clair et en sombre.
@@ -383,7 +391,7 @@ Un envoi au Drive n'apparaît qu'une fois complet : le nouveau [`RemoteFileProvi
 
 **Limites connues.** Pas de date d'expiration sur la page de certificat (`SecCertificateCopyValues` n'existe pas sur iOS). Les favoris ne passent pas du Mac à l'iPhone.
 
-**Construire.** Ouvrir `iOS/Fil.xcodeproj` dans Xcode 16 ou plus récent, choisir une équipe dans « Signing & Capabilities », lancer. L'identifiant `com.fil.app` est provisoire, comme sur Mac.
+**Construire.** Ouvrir `iOS/Fil.xcodeproj` dans Xcode 16 ou plus récent, choisir une équipe dans « Signing & Capabilities », lancer. L'identifiant était `com.fil.app` ; il est `eu.stevenrsl.fil` depuis le 2026-12-01 (voir plus haut).
 
 ## 2026-10-18 · iOS : les fichiers WebDAV continuent en arrière-plan
 
