@@ -237,7 +237,8 @@ struct SFTPSession: Sendable {
                 try Task.checkCancellation()
                 switch try await channel.call(.readdir, { $0.string(handle) }) {
                 case .name(let batch):
-                    entries += batch.filter { $0.filename != "." && $0.filename != ".." }
+                    // `/`, `..` ou NUL dans un nom : un serveur hostile ou cassé. Ni chemin ni fichier local n'en sortent.
+                    entries += batch.filter { RemotePath.isEntryName($0.filename) }
                 case .status(let status) where status.code == SFTPStatus.endOfFile:
                     break reading
                 case .status(let status):

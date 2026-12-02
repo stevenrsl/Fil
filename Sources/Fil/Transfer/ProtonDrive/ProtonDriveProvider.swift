@@ -39,7 +39,7 @@ final class ProtonDriveProvider: DirectoryDownloadProvider, @unchecked Sendable 
         try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         let output = try await runWithLoginRetry(["filesystem", "download", file.path.value, staging.path])
         guard output.status == 0 else { throw Self.error(from: output, subject: file.name) }
-        let downloaded = staging.appendingPathComponent(file.name)
+        let downloaded = try LocalNaming.confined(staging.appendingPathComponent(file.name), to: staging)
         if downloaded.standardizedFileURL != destination.standardizedFileURL,
            FileManager.default.fileExists(atPath: downloaded.path) {
             try FileManager.default.removeItemIfExists(at: destination)
@@ -59,11 +59,11 @@ final class ProtonDriveProvider: DirectoryDownloadProvider, @unchecked Sendable 
         let output = try await runWithLoginRetry(["filesystem", "download", directory.path.value, staging.path])
         guard output.status == 0 else { throw Self.error(from: output, subject: directory.name) }
         try Task.checkCancellation()
-        let downloaded = staging.appendingPathComponent(directory.name, isDirectory: true)
+        let downloaded = try LocalNaming.confined(staging.appendingPathComponent(directory.name, isDirectory: true), to: staging)
         // Vérifier l'inventaire avant de publier le dossier, y compris si le CLI termine partiellement.
         for entry in entries {
             let relative = entry.path.components.dropFirst(directory.path.components.count)
-            let local = relative.reduce(downloaded) { $0.appendingPathComponent($1) }
+            let local = try LocalNaming.confined(relative.reduce(downloaded) { $0.appendingPathComponent($1) }, to: downloaded)
             guard FileManager.default.fileExists(atPath: local.path) else { throw ProviderError.incomplete(name: entry.name, received: 0, expected: entry.byteCount ?? 0) }
             if !entry.isDirectory, let expected = entry.byteCount {
                 let received = LocalFile.size(of: local) ?? 0
@@ -188,7 +188,7 @@ final class ProtonDriveProvider: DirectoryDownloadProvider, @unchecked Sendable 
             let name = nameValue
                 ?? (nameObject?["ok"] as? Bool == true ? nameObject?["value"] as? String : nil)
                 ?? (object["path"] as? String)?.split(separator: "/").last.map(String.init)
-            guard let name, !name.isEmpty else { return nil }
+            guard let name, RemotePath.isEntryName(name) else { return nil }
             let type = (object["type"] as? String)?.lowercased()
             let directory = type == "folder" || type == "directory" || type == "dir"
             let revision = object["activeRevision"] as? [String: Any]

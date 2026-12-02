@@ -25,6 +25,16 @@ Ce qui manque, par ordre d'intérêt pour le moment d'usage (3 h du matin : choi
 
 ## Sécurité
 
+- **Suite de l'audit du 2026-12-01** (C1, les noms de fichiers, est corrigé ; voir `DECISIONS.md`). Par ordre :
+  1. **FTPS épinglé** : ajouter `CURLOPT_PINNEDPUBLICKEY` (empreinte de la clé publique approuvée). La libcurl d'Apple se rabat sur le trousseau système quand `CAINFO` échoue ; avec `VERIFYHOST=0`, un certificat public pour un autre domaine passerait peut-être. Test d'intégration qui le prouve.
+  2. **Quarantaine** sur les fichiers téléchargés (`quarantinePropertiesKey`), et refus des types exécutables (`.app`, `.terminal`, `.pkg`, scripts) pour « Modifier ».
+  3. **Askpass** : l'assistant lit le trousseau pour tout processus local qui le lance avec `FIL_ASKPASS_CONNECTION`. Passer par une prise Unix et un jeton à usage unique ; ne répondre qu'aux questions qui citent l'hôte de la connexion (`ProxyJump`).
+  4. **MEGA** : mot de passe par stdin plutôt qu'en argument de `mega-login` ; jokers `*` et `?` dans les chemins passés à MEGAcmd.
+  5. **SFTP** : `readAll` déborde si le serveur rend plus d'octets que demandé (plantage).
+  6. **WebDAV** : vérifier l'hôte de l'espace de protection avant d'envoyer l'identifiant, refuser les redirections vers une autre origine.
+  7. **Binaires tiers** : revérifier MEGAcmd et le CLI Proton à chaque lancement, ne plus chercher dans le `PATH`, ne couper la mise à jour automatique que sur la copie de Fil.
+  8. **Runtime renforcé** dans `Tools/bundle.sh` (`--options runtime`), codes de retour des `curl_easy_setopt` de sécurité vérifiés.
+  9. « Oublier » révoque chez Google et déconnecte MEGA et Proton ; `--` avant les noms passés au CLI Proton ; `kSecAttrAccessible` sur iOS.
 - **Remplacement d'une clé ou d'un certificat : vérifier à la main.** Le parcours est couvert sans interface (modèle, vrai `sshd`, faux fournisseur), mais la page « Avant / Maintenant » n'a pas été regardée à l'écran, ni en mode sombre, ni sur iOS (la cible compile pour le simulateur, la page n'a pas été vue).
 - **Rebond SSH (`ProxyJump`)** : plusieurs clés inconnues sont montrées ensemble, avec le champ « hôte » brut de `known_hosts` (qui peut être un condensé). À rendre lisible, aussi pour « Avant ».
 - **Certificat épinglé et hôte** : l'épinglage ne vérifie pas le nom du serveur, seulement le certificat. C'est voulu (un NAS joint par son adresse IP présente un certificat à un autre nom), mais on pourrait afficher un avertissement quand le nom ne correspond pas.

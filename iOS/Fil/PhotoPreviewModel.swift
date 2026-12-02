@@ -193,7 +193,7 @@ final class PhotoPreviewModel: Identifiable {
         return cacheFolder
             .appendingPathComponent(connection.uuidString, isDirectory: true)
             .appendingPathComponent(key, isDirectory: true)
-            .appendingPathComponent(file.name)
+            .appendingPathComponent(LocalNaming.safeComponent(file.name))
     }
 
     nonisolated static func purgeCache() {

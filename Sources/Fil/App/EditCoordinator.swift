@@ -107,8 +107,9 @@ final class EditCoordinator {
         }
 
         let id = UUID()
-        let folder = cacheFolder.appendingPathComponent(id.uuidString, isDirectory: true)
-        let local = folder.appendingPathComponent(file.name)
+        let folder = sessionFolder(id)
+        // Le nom vient du serveur : nettoyé, il ne peut pas sortir du dossier de la session.
+        let local = folder.appendingPathComponent(LocalNaming.safeComponent(file.name))
         sessions.append(EditSession(id: id, connectionID: provider.connection.id, connectionName: provider.connection.name, remotePath: file.path, localURL: local, totalBytes: file.byteCount))
         runtimes[id] = Runtime(provider: provider)
         runtimes[id]?.task = Task { [weak self] in await self?.download(id, file: file, folder: folder, local: local) }
@@ -293,7 +294,7 @@ final class EditCoordinator {
     func removeSyncedCopies() {
         let unsent = Set(unsentSessions.map(\.id))
         for session in sessions where !unsent.contains(session.id) {
-            try? FileManager.default.removeItem(at: session.localURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: sessionFolder(session.id))
         }
     }
 
@@ -310,6 +311,11 @@ final class EditCoordinator {
 
     // MARK: Interne
 
+    /// Le seul dossier qu'une session efface : reconstruit depuis son identifiant, jamais depuis le nom du fichier.
+    private func sessionFolder(_ id: UUID) -> URL {
+        cacheFolder.appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+
     private func update(_ id: UUID, _ change: (inout EditSession) -> Void) {
         guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
         change(&sessions[index])
@@ -318,7 +324,7 @@ final class EditCoordinator {
     private func remove(_ id: UUID, deleteCopy: Bool) {
         runtimes[id]?.task?.cancel()
         if deleteCopy, let session = sessions.first(where: { $0.id == id }) {
-            try? FileManager.default.removeItem(at: session.localURL.deletingLastPathComponent())
+            try? FileManager.default.removeItem(at: sessionFolder(session.id))
         }
         runtimes[id] = nil
         sessions.removeAll { $0.id == id }

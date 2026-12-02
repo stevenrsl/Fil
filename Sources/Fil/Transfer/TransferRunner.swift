@@ -104,11 +104,14 @@ enum TransferRunner {
         }
 
         let base = file.path.components.count
-        func localFolder(for path: RemotePath) -> URL {
-            path.components.dropFirst(base).dropLast().reduce(root) { $0.appendingPathComponent($1, isDirectory: true) }
+        // Chaque nom distant passe par `safeComponent`, et le résultat doit rester dans le dossier livré.
+        func localFolder(for path: RemotePath) throws -> URL {
+            let folder = path.components.dropFirst(base).dropLast().reduce(root) { $0.appendingPathComponent(LocalNaming.safeComponent($1), isDirectory: true) }
+            return try LocalNaming.confined(folder.appendingPathComponent("x"), to: root).deletingLastPathComponent()
         }
         for directory in entries where directory.isDirectory {
-            try FileManager.default.createDirectory(at: localFolder(for: directory.path).appendingPathComponent(directory.name, isDirectory: true), withIntermediateDirectories: true)
+            let local = try LocalNaming.confined(try localFolder(for: directory.path).appendingPathComponent(LocalNaming.safeComponent(directory.name), isDirectory: true), to: root)
+            try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         }
 
         let tally = ByteTally(settled: ledger.completedBytes)
@@ -117,7 +120,7 @@ enum TransferRunner {
             report(.fileCompleted(ledger.completedCount))
         }
         let remaining = files.filter { !ledger.isDone($0.path.value) }
-        let folders = remaining.map { localFolder(for: $0.path) }
+        let folders = try remaining.map { try localFolder(for: $0.path) }
         try await forEach(remaining, width: provider.parallelFiles) { index, child in
             let progress = FileProgress(report: report, tally: tally, slot: index)
             let final = try await persisting(retries, report: report) {

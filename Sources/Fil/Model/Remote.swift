@@ -169,6 +169,12 @@ public struct RemotePath: Hashable, Sendable, CustomStringConvertible {
 
     public static let root = RemotePath("/")
 
+    /// Un nom qu'un serveur peut donner à une seule entrée d'un dossier. `/`, NUL, `.` et `..` n'en sont pas :
+    /// un listing qui en contient vient d'un serveur hostile ou cassé, et Fil n'en fait ni chemin ni fichier local.
+    public static func isEntryName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\0")
+    }
+
     public var isRoot: Bool { value == "/" }
     public var components: [String] { value.split(separator: "/").map(String.init) }
     public var name: String { components.last ?? "/" }

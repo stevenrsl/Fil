@@ -1,5 +1,16 @@
 # Décisions
 
+## 2026-12-02 · Un nom venu d'un serveur ne sort jamais du dossier local choisi
+
+**Décision.** Deux barrières, d'après l'audit de sécurité du 2026-12-01 (constat C1, critique).
+- **Listings.** SFTP, MEGA et Proton écartent toute entrée dont le nom n'est pas une seule entrée de dossier : vide, `.`, `..`, `/` ou NUL ([`RemotePath.isEntryName`](../Sources/Fil/Model/Remote.swift)). FTP, WebDAV et Google Drive les écartaient ou les réécrivaient déjà.
+- **Côté Mac et iPhone.** Tout nom distant qui devient un chemin local passe par [`LocalNaming.safeComponent`](../Sources/Fil/Transfer/LocalNaming.swift) : `/` devient `∕`, les caractères de contrôle et les marques de sens d'écriture disparaissent, `.` et `..` deviennent « Sans nom ». Puis [`LocalNaming.confined`](../Sources/Fil/Transfer/LocalNaming.swift) vérifie que le chemin reste dans le dossier visé, sinon le transfert échoue avec une phrase. C'est le cas des téléchargements de fichiers et de dossiers ([`TransferRunner`](../Sources/Fil/Transfer/TransferRunner.swift)), de « Modifier » ([`EditCoordinator`](../Sources/Fil/App/EditCoordinator.swift)), des dossiers d'arrivée de MEGA et Proton, et de l'aperçu photo iOS. Le nom distant, lui, ne change pas : renommer ou supprimer vise toujours le vrai fichier.
+- **« Modifier ».** Une session n'efface plus que son propre dossier, reconstruit depuis son identifiant, jamais le dossier parent de la copie.
+
+**Pourquoi.** Un serveur compromis, ou quelqu'un qui écrit dans un dossier MEGA ou Proton partagé (les noms y sont chiffrés, le serveur ne peut pas les valider), pouvait nommer un fichier `../../.zshrc`. Un téléchargement l'écrivait hors du dossier choisi. « Modifier » écrasait `~/.zshrc`, puis « Abandonner » ou la fermeture de Fil effaçait récursivement le dossier parent du chemin traversé.
+
+**Limites connues.** Une entrée écartée n'apparaît pas, sans phrase : seul un serveur hostile ou cassé en produit. Les autres constats de l'audit sont dans `NEXT.md`.
+
 ## 2026-12-01 · L'app iPhone et iPad prend l'identifiant `eu.stevenrsl.fil`
 
 **Décision.** [`iOS/Fil.xcodeproj`](../iOS/Fil.xcodeproj/project.pbxproj) passe de `com.fil.app` à `eu.stevenrsl.fil`. Le Mac garde `com.fil.app` ([`Support/Info.plist`](../Support/Info.plist)) : ses préférences et ses accès au trousseau restent en place. Le service Keychain `com.fil.connections` ne change pas.

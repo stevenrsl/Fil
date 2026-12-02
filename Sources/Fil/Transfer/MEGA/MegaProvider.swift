@@ -90,7 +90,7 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
         try fileManager.createDirectory(at: landing, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: landing) }
         try await transfer("get", [file.path.value, landing.path + "/"], direction: "--only-downloads", follow: .destination(containing: landing.lastPathComponent), name: file.name, total: file.byteCount, progress: progress)
-        let received = landing.appendingPathComponent(file.name)
+        let received = try LocalNaming.confined(landing.appendingPathComponent(file.name), to: landing)
         let size = LocalFile.size(of: received) ?? -1
         guard size >= 0, file.byteCount.map({ $0 == size }) ?? true else {
             throw ProviderError.incomplete(name: file.name, received: max(size, 0), expected: file.byteCount ?? 0)
@@ -306,7 +306,7 @@ final class MegaProvider: RemoteFileProvider, OneTimeCodeAccepting, @unchecked S
             guard let match = row.firstMatch(in: line, range: range), match.numberOfRanges == 6 else { return nil }
             func group(_ index: Int) -> String { Range(match.range(at: index), in: line).map { String(line[$0]) } ?? "" }
             let name = group(5)
-            guard !name.isEmpty, name != ".", name != ".." else { return nil }
+            guard RemotePath.isEntryName(name) else { return nil }
             let isDirectory = group(1).hasPrefix("d")
             return RemoteFile(
                 name: name,

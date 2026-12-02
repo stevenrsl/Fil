@@ -27,6 +27,31 @@ enum LocalNaming {
         url.lastPathComponent.precomposedStringWithCanonicalMapping
     }
 
+    /// Un nom venu d'un serveur, sûr comme nom de fichier local : jamais de `/`, de `.` ou `..`, de caractère de contrôle,
+    /// ni de marque de sens d'écriture (qui ferait lire « fdp.exe » comme « exe.pdf »). Le nom distant, lui, ne change pas.
+    static func safeComponent(_ name: String) -> String {
+        let scalars = name.unicodeScalars.compactMap { scalar -> Unicode.Scalar? in
+            switch scalar.value {
+            case 0x2F: return "\u{2215}"
+            case 0x00...0x1F, 0x7F, 0x200E, 0x200F, 0x202A...0x202E, 0x2066...0x2069: return nil
+            default: return scalar
+            }
+        }
+        let cleaned = String(String.UnicodeScalarView(scalars))
+        return cleaned.isEmpty || cleaned == "." || cleaned == ".." ? "Sans nom" : cleaned
+    }
+
+    /// Garde-fou après toute construction d'un chemin local à partir d'un nom distant : il reste dans `folder`.
+    @discardableResult
+    static func confined(_ url: URL, to folder: URL) throws -> URL {
+        let base = folder.standardizedFileURL.path
+        let inside = base.hasSuffix("/") ? base : base + "/"
+        guard url.standardizedFileURL.path.hasPrefix(inside) else {
+            throw ProviderError.server("« \(url.lastPathComponent) » sortirait du dossier choisi : Fil ne l'écrit pas.")
+        }
+        return url
+    }
+
     static func partial(for url: URL) -> URL {
         url.deletingLastPathComponent().appendingPathComponent("\(url.lastPathComponent).\(partialExtension)")
     }
@@ -36,7 +61,7 @@ enum LocalNaming {
         try lock.withLock {
             let manager = FileManager.default
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let final = available(folder.appendingPathComponent(name)) { candidate in
+            let final = available(try confined(folder.appendingPathComponent(safeComponent(name)), to: folder)) { candidate in
                 manager.fileExists(atPath: candidate.path) || manager.fileExists(atPath: partial(for: candidate).path)
             }
             let partial = partial(for: final)
@@ -61,7 +86,7 @@ enum LocalNaming {
         try lock.withLock {
             let manager = FileManager.default
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-            let target = available(folder.appendingPathComponent(name, isDirectory: true)) { manager.fileExists(atPath: $0.path) }
+            let target = available(try confined(folder.appendingPathComponent(safeComponent(name), isDirectory: true), to: folder)) { manager.fileExists(atPath: $0.path) }
             try manager.createDirectory(at: target, withIntermediateDirectories: false)
             return target
         }
