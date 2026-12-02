@@ -84,6 +84,22 @@ final class CurlHandle {
         value.withCString { _ = fil_curl_set_string(raw, option, $0) }
     }
 
+    /// Pour un réglage de sécurité : si libcurl le refuse (option inconnue, non prise en charge par ce moteur TLS),
+    /// on ne se connecte pas.
+    func require(_ option: CURLoption, _ value: Int) throws {
+        try Self.require(fil_curl_set_long(raw, option, value))
+    }
+
+    func require(_ option: CURLoption, _ value: String) throws {
+        try Self.require(value.withCString { fil_curl_set_string(raw, option, $0) })
+    }
+
+    private static func require(_ code: CURLcode) throws {
+        guard code == CURLE_OK else {
+            throw ProviderError.server("Le moteur FTP de macOS refuse un réglage de sécurité (code \(code.rawValue)) : Fil ne se connecte pas.")
+        }
+    }
+
     func set(_ option: CURLoption, lines: [String]) {
         var list: UnsafeMutablePointer<curl_slist>?
         for line in lines {

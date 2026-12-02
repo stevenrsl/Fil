@@ -123,6 +123,57 @@ struct PinnedCertificates: Sendable {
     func remove(_ sha256: String) {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent("\(sha256).pem"))
     }
+
+    /// L'empreinte de la clé publique du certificat approuvé, au format de `CURLOPT_PINNEDPUBLICKEY`.
+    /// `nil` si le fichier manque ou ne se lit pas : l'appelant refuse alors de se connecter.
+    func publicKeyPin(for sha256: String) -> String? {
+        guard let url = pemURL(for: sha256), let pem = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let body = pem.split(whereSeparator: \.isNewline).filter { !$0.hasPrefix("-----") }.joined()
+        return Data(base64Encoded: body).flatMap(SubjectPublicKeyInfo.curlPin(certificate:))
+    }
+}
+
+/// La clé publique d'un certificat X.509, telle qu'il la porte (`SubjectPublicKeyInfo`, DER).
+/// Lue à la main : `SecKeyCopyExternalRepresentation` rend la clé seule, sans l'enveloppe que libcurl condense.
+enum SubjectPublicKeyInfo {
+    /// `sha256//…` : ce que libcurl compare à la clé du certificat présenté.
+    static func curlPin(certificate der: Data) -> String? {
+        extract(fromCertificate: der).map { "sha256//" + Data(SHA256.hash(data: $0)).base64EncodedString() }
+    }
+
+    /// Certificate ::= SEQUENCE { tbsCertificate SEQUENCE { [0] version?, serialNumber, signature, issuer, validity,
+    /// subject, subjectPublicKeyInfo, … }, … }
+    static func extract(fromCertificate der: Data) -> Data? {
+        let bytes = [UInt8](der)
+        guard let certificate = element(in: bytes, at: 0), certificate.tag == 0x30,
+              let tbs = element(in: bytes, at: certificate.body.lowerBound), tbs.tag == 0x30 else { return nil }
+        var position = tbs.body.lowerBound
+        var fields: [(tag: UInt8, whole: Range<Int>)] = []
+        while position < tbs.body.upperBound, fields.count < 7, let field = element(in: bytes, at: position) {
+            fields.append((field.tag, position..<field.body.upperBound))
+            position = field.body.upperBound
+        }
+        if fields.first?.tag == 0xA0 { fields.removeFirst() }
+        guard fields.count >= 6, fields[5].tag == 0x30, fields[5].whole.upperBound <= tbs.body.upperBound else { return nil }
+        return Data(bytes[fields[5].whole])
+    }
+
+    /// Un élément DER : son étiquette et l'étendue de son contenu. Longueurs définies seulement, comme l'exige DER.
+    private static func element(in bytes: [UInt8], at start: Int) -> (tag: UInt8, body: Range<Int>)? {
+        guard start + 2 <= bytes.count else { return nil }
+        let tag = bytes[start]
+        var length = Int(bytes[start + 1])
+        var header = 2
+        if length & 0x80 != 0 {
+            let count = length & 0x7F
+            guard (1...4).contains(count), start + 2 + count <= bytes.count else { return nil }
+            length = bytes[(start + 2)..<(start + 2 + count)].reduce(0) { $0 << 8 | Int($1) }
+            header += count
+        }
+        let end = start + header + length
+        guard end <= bytes.count else { return nil }
+        return (tag, (start + header)..<end)
+    }
 }
 
 extension CertificateInfo {

@@ -93,6 +93,7 @@ final class IntegrationTests: XCTestCase {
             certificate = presented
         }
         XCTAssertEqual(certificate.sha256, try value("FIL_IT_FTPS_SHA256"), "même empreinte qu'openssl")
+        XCTAssertEqual(SubjectPublicKeyInfo.curlPin(certificate: certificate.der), "sha256//" + (try value("FIL_IT_FTPS_PIN")), "même clé qu'openssl")
         XCTAssertTrue(certificate.isSelfSigned)
         XCTAssertEqual(certificate.subject, "127.0.0.1")
         XCTAssertNotNil(certificate.notAfter)
@@ -112,6 +113,22 @@ final class IntegrationTests: XCTestCase {
         } catch ProviderError.certificateChanged(_, let presented) {
             XCTAssertEqual(presented?.sha256, certificate.sha256)
         }
+    }
+
+    /// L'épinglage porte sur la clé du certificat approuvé, pas sur une chaîne qui y remonte : un certificat signé
+    /// par le certificat approuvé (ou que macOS reconnaîtrait par ailleurs) est refusé. Audit du 2026-12-01, E1.
+    func testFTPSPinIsTheApprovedKeyNotAChainOfTrust() async throws {
+        let folder = try makeTemporaryFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = PinnedCertificates(folder: folder)
+        let pem = try String(contentsOfFile: try value("FIL_IT_FTPS_CHAIN_CA"), encoding: .utf8)
+        let body = pem.split(separator: "\n").filter { !$0.hasPrefix("-----") }.joined()
+        let authority = try XCTUnwrap(CertificateInfo(der: try XCTUnwrap(Data(base64Encoded: body))))
+        try store.save(authority)
+
+        let connection = pinned(try ftpConnection(port: "FIL_IT_FTPS_CHAIN_PORT", protocol: .ftps), to: authority)
+        let provider = FTPProvider(connection: connection, password: try value("FIL_IT_PASSWORD"), pinnedCertificates: store)
+        await assertThrows(ProviderError.certificateChanged(host: "127.0.0.1")) { _ = try await provider.connect() }
     }
 
     func testWebDAVOverHTTPSShowsAnUnknownCertificateThenAcceptsOnlyIt() async throws {

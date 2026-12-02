@@ -15,6 +15,9 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
     private let certificateAuthorities: String?
     /// Le certificat que l'utilisateur a approuvé pour ce serveur : l'unique autorité reconnue, nom de serveur non vérifié.
     private let pinnedCertificate: URL?
+    /// L'empreinte de sa clé publique : le certificat présenté doit porter cette clé-là, pas seulement remonter
+    /// au certificat approuvé ni être reconnu par le trousseau de macOS.
+    private let pinnedKey: String?
 
     // Confinés à `browsing`.
     private let browsing = DispatchQueue(label: "fil.ftp.browsing", qos: .userInitiated)
@@ -29,6 +32,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         self.password = password
         self.certificateAuthorities = certificateAuthorities
         self.pinnedCertificate = connection.trustedCertificate.flatMap { pinnedCertificates.pemURL(for: $0.sha256) }
+        self.pinnedKey = connection.trustedCertificate.flatMap { pinnedCertificates.publicKeyPin(for: $0.sha256) }
         self.address = FTPAddress(connection: connection)
     }
 
@@ -59,7 +63,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         let home: RemotePath = try await run(on: browsing) { flag in
             let handle = try self.sharedHandle()
             let transfer = CurlTransfer(cancellation: flag)
-            self.prepare(handle, url: self.address.rootURL)
+            try self.prepare(handle, url: self.address.rootURL)
             handle.set(CURLOPT_NOBODY, 1)
             try self.check(handle.perform(transfer), transfer, subject: self.connection.resolvedHost)
             return RemotePath(handle.string(CURLINFO_FTP_ENTRY_PATH) ?? "/")
@@ -73,7 +77,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
             let handle = try self.sharedHandle()
             if self.supportsMLSD {
                 let transfer = CurlTransfer(cancellation: flag)
-                self.prepare(handle, url: url)
+                try self.prepare(handle, url: url)
                 handle.set(CURLOPT_CUSTOMREQUEST, "MLSD")
                 switch handle.perform(transfer) {
                 case .success:
@@ -85,7 +89,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
                 }
             }
             let transfer = CurlTransfer(cancellation: flag)
-            self.prepare(handle, url: url)
+            try self.prepare(handle, url: url)
             try self.check(handle.perform(transfer), transfer, subject: directory.name)
             return FTPListing.parseLIST(FTPListing.decode(transfer.received), in: directory)
         }
@@ -106,7 +110,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
                 defer { try? output.close() }
                 let handle = try self.idle.take() ?? CurlHandle()
                 let transfer = CurlTransfer(output: output, progress: { progress(base + $0) }, cancellation: flag)
-                self.prepareTransfer(handle, url: url)
+                try self.prepareTransfer(handle, url: url)
                 if base > 0 { handle.set(CURLOPT_RESUME_FROM_LARGE, offset: base) }
                 switch handle.perform(transfer) {
                 case .success:
@@ -137,7 +141,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
                 try input.seek(toOffset: UInt64(max(0, base)))
                 let handle = try self.idle.take() ?? CurlHandle()
                 let transfer = CurlTransfer(input: input, progress: { progress(base + $0) }, cancellation: flag)
-                self.prepareTransfer(handle, url: url)
+                try self.prepareTransfer(handle, url: url)
                 handle.set(CURLOPT_UPLOAD, 1)
                 handle.set(CURLOPT_INFILESIZE_LARGE, offset: size)
                 if base > 0 { handle.set(CURLOPT_RESUME_FROM_LARGE, offset: base) }
@@ -160,7 +164,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         let outcome: Outcome = try await run(on: browsing) { flag in
             let handle = try self.sharedHandle()
             let transfer = CurlTransfer(cancellation: flag)
-            self.prepare(handle, url: url)
+            try self.prepare(handle, url: url)
             handle.set(CURLOPT_NOBODY, 1)
             switch handle.perform(transfer) {
             case .success:
@@ -221,7 +225,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         try await run(on: browsing) { flag in
             let handle = try self.sharedHandle()
             let transfer = CurlTransfer(cancellation: flag)
-            self.prepare(handle, url: self.address.rootURL)
+            try self.prepare(handle, url: self.address.rootURL)
             handle.set(CURLOPT_NOBODY, 1)
             handle.set(CURLOPT_QUOTE, lines: lines)
             try self.check(handle.perform(transfer), transfer, subject: subject)
@@ -235,7 +239,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         return handle
     }
 
-    private func prepare(_ handle: CurlHandle, url: String) {
+    private func prepare(_ handle: CurlHandle, url: String) throws {
         handle.reset()
         handle.set(CURLOPT_URL, url)
         handle.set(CURLOPT_PROTOCOLS_STR, "ftp,ftps")
@@ -251,20 +255,25 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         handle.set(CURLOPT_FTP_FILEMETHOD, Int(CURLFTPMETHOD_SINGLECWD.rawValue))
         // Ignore l'adresse annoncée en mode passif : les serveurs derrière un NAT l'annoncent souvent fausse.
         handle.set(CURLOPT_FTP_SKIP_PASV_IP, 1)
+        // Les réglages de sécurité sont vérifiés : un refus de libcurl arrête la connexion plutôt que de l'affaiblir.
         if security != .none {
-            handle.set(CURLOPT_USE_SSL, Int(CURLUSESSL_ALL.rawValue))
+            try handle.require(CURLOPT_USE_SSL, Int(CURLUSESSL_ALL.rawValue))
         }
         if let pinnedCertificate {
-            handle.set(CURLOPT_CAINFO, pinnedCertificate.path)
-            handle.set(CURLOPT_SSL_VERIFYHOST, 0)
+            guard let pinnedKey else {
+                throw ProviderError.server("Le certificat approuvé pour \(connection.resolvedHost) ne se relit pas : Fil ne se connecte pas sans lui.")
+            }
+            try handle.require(CURLOPT_CAINFO, pinnedCertificate.path)
+            try handle.require(CURLOPT_PINNEDPUBLICKEY, pinnedKey)
+            try handle.require(CURLOPT_SSL_VERIFYHOST, 0)
         } else if let certificateAuthorities {
-            handle.set(CURLOPT_CAINFO, certificateAuthorities)
+            try handle.require(CURLOPT_CAINFO, certificateAuthorities)
         }
     }
 
     /// Comme `prepare`, avec de grands tampons : moins de rappels et d'appels système par mégaoctet.
-    private func prepareTransfer(_ handle: CurlHandle, url: String) {
-        prepare(handle, url: url)
+    private func prepareTransfer(_ handle: CurlHandle, url: String) throws {
+        try prepare(handle, url: url)
         handle.set(CURLOPT_BUFFERSIZE, 512 * 1024)
         handle.set(CURLOPT_UPLOAD_BUFFERSIZE, 2 * 1024 * 1024)
     }
@@ -316,7 +325,7 @@ final class FTPProvider: RemoteFileProvider, @unchecked Sendable {
         case CURLE_OPERATION_TIMEDOUT: return .timedOut
         case CURLE_LOGIN_DENIED: return .authenticationFailed
         case CURLE_USE_SSL_FAILED: return .tlsUnavailable
-        case CURLE_PEER_FAILED_VERIFICATION: return .certificateUntrusted
+        case CURLE_PEER_FAILED_VERIFICATION, CURLE_SSL_PINNEDPUBKEYNOTMATCH: return .certificateUntrusted
         case CURLE_SSL_CONNECT_ERROR:
             return .server("La négociation chiffrée avec le serveur a échoué. Vérifie le port : FTPS implicite utilise 990, explicite 21.")
         case CURLE_REMOTE_ACCESS_DENIED: return .accessDenied(subject)

@@ -162,8 +162,22 @@ final class TrustStoreTests: XCTestCase {
         XCTAssertTrue(body.allSatisfy { $0.count <= 64 }, "lignes de 64 caractères au plus")
         XCTAssertEqual(Data(base64Encoded: body.joined()), CertificateVector.der)
 
+        XCTAssertEqual(store.publicKeyPin(for: info.sha256), "sha256//EiGlcQDT7Pf1o6nOZZ3tzFJLw3lgEfu3sd67f0Ftuwc=", "même clé qu'openssl")
+
         store.remove(info.sha256)
         XCTAssertNil(store.pemURL(for: info.sha256))
+        XCTAssertNil(store.publicKeyPin(for: info.sha256))
+    }
+
+    /// Le fichier vient du disque : tronqué ou abîmé, il ne doit ni planter ni produire une empreinte.
+    func testABrokenCertificateGivesNoPin() {
+        let der = CertificateVector.der
+        for length in [0, 1, 2, 10, 40, 120, der.count - 1] {
+            XCTAssertNil(SubjectPublicKeyInfo.curlPin(certificate: der.prefix(length)), "\(length) octets")
+        }
+        XCTAssertNil(SubjectPublicKeyInfo.curlPin(certificate: Data([0x30, 0x84, 0xFF, 0xFF, 0xFF, 0xFF])))
+        XCTAssertNil(SubjectPublicKeyInfo.curlPin(certificate: Data(repeating: 0x30, count: 64)))
+        XCTAssertNotNil(SubjectPublicKeyInfo.curlPin(certificate: der))
     }
 }
 

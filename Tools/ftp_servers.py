@@ -1,6 +1,7 @@
-"""Serveurs FTP de test : FTP complet, FTP sans MLSD (comme vsftpd) et FTPS explicite.
+"""Serveurs FTP de test : FTP complet, FTP sans MLSD (comme vsftpd), FTPS explicite auto-signé,
+et FTPS explicite dont le certificat est signé par une autorité locale.
 
-Usage : ftp_servers.py <dossier> <utilisateur> <mot de passe> <port ftp> <port sans mlsd> <port ftps>
+Usage : ftp_servers.py <dossier> <utilisateur> <mot de passe> <port ftp> <port sans mlsd> <port ftps> <port ftps signé>
 """
 import os
 import sys
@@ -11,7 +12,7 @@ from pyftpdlib.servers import FTPServer
 
 
 def main() -> None:
-    state, user, password, ftp_port, legacy_port, ftps_port = sys.argv[1:7]
+    state, user, password, ftp_port, legacy_port, ftps_port, chain_port = sys.argv[1:8]
     home = os.path.join(state, "ftp")
     os.makedirs(home, exist_ok=True)
 
@@ -30,9 +31,15 @@ def main() -> None:
         tls_control_required = True
         tls_data_required = True
 
-    # Les trois serveurs partagent la boucle d'événements par défaut : une seule la fait tourner.
+    class Chained(Secure):
+        certfile = os.path.join(state, "chain-cert.pem")
+        keyfile = os.path.join(state, "chain-key.pem")
+        # pyftpdlib garde le contexte TLS sur la classe : sans ceci, celui de Secure serait hérité.
+        ssl_context = None
+
+    # Les quatre serveurs partagent la boucle d'événements par défaut : une seule la fait tourner.
     servers = []
-    for handler, port in ((Plain, ftp_port), (Legacy, legacy_port), (Secure, ftps_port)):
+    for handler, port in ((Plain, ftp_port), (Legacy, legacy_port), (Secure, ftps_port), (Chained, chain_port)):
         handler.authorizer = authorizer
         handler.passive_ports = range(60000, 60200)
         servers.append(FTPServer(("127.0.0.1", int(port)), handler))

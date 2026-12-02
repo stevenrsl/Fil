@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Serveurs locaux pour les tests d'intégration : SFTP (sshd non root), WebDAV (Apache de macOS),
-# FTP, FTP sans MLSD et FTPS explicite (pyftpdlib dans un environnement Python isolé).
+# FTP, FTP sans MLSD, FTPS explicite et FTPS signé par une autorité locale (pyftpdlib dans un environnement Python isolé).
 # Rien n'est installé dans le système ; tout vit dans le dossier d'état, reconstructible.
 # Ce dossier est hors de .build : `swift package clean` l'effacerait sans arrêter les serveurs.
 #
@@ -17,10 +17,11 @@ WEBDAVS_PORT=8443
 FTP_PORT=2121
 FTP_LEGACY_PORT=2122
 FTPS_PORT=2990
+FTPS_CHAIN_PORT=2991
 USER_NAME=fil
 PASSWORD=fil-secret
 
-PORTS=($SFTP_PORT $WEBDAV_PORT $WEBDAVS_PORT $FTP_PORT $FTP_LEGACY_PORT $FTPS_PORT)
+PORTS=($SFTP_PORT $WEBDAV_PORT $WEBDAVS_PORT $FTP_PORT $FTP_LEGACY_PORT $FTPS_PORT $FTPS_CHAIN_PORT)
 
 stop() {
   for pidfile in "$STATE"/*.pid(N); do
@@ -134,8 +135,17 @@ EOF
   [[ -f ftps-cert.pem ]] || openssl req -x509 -newkey rsa:2048 -nodes -days 30 \
       -keyout ftps-key.pem -out ftps-cert.pem -subj "/CN=127.0.0.1" \
       -addext "subjectAltName=IP:127.0.0.1,DNS:localhost" 2>/dev/null
+  # Une autorité locale et un certificat qu'elle signe : approuver l'autorité ne doit pas faire accepter le certificat.
+  if [[ ! -f chain-cert.pem ]]; then
+    openssl req -x509 -newkey rsa:2048 -nodes -days 30 -keyout ca-key.pem -out ca-cert.pem \
+        -subj "/CN=Fil Test CA" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null
+    openssl req -newkey rsa:2048 -nodes -keyout chain-key.pem -out chain.csr -subj "/CN=127.0.0.1" 2>/dev/null
+    print "subjectAltName=IP:127.0.0.1,DNS:localhost" > chain.ext
+    openssl x509 -req -in chain.csr -CA ca-cert.pem -CAkey ca-key.pem -CAcreateserial -days 30 \
+        -extfile chain.ext -out chain-cert.pem 2>/dev/null
+  fi
   cp "$ROOT/Tools/ftp_servers.py" ftp_servers.py
-  venv/bin/python -I ftp_servers.py "$STATE" "$USER_NAME" "$PASSWORD" $FTP_PORT $FTP_LEGACY_PORT $FTPS_PORT > ftp.log 2>&1 &
+  venv/bin/python -I ftp_servers.py "$STATE" "$USER_NAME" "$PASSWORD" $FTP_PORT $FTP_LEGACY_PORT $FTPS_PORT $FTPS_CHAIN_PORT > ftp.log 2>&1 &
   echo $! > ftp.pid
 
   for port in $PORTS; do wait_port $port; done
@@ -149,7 +159,10 @@ FIL_IT_FTP_LEGACY_PORT=$FTP_LEGACY_PORT
 FIL_IT_FTPS_PORT=$FTPS_PORT
 FIL_IT_FTPS_CA=$STATE/ftps-cert.pem
 FIL_IT_FTPS_SHA256=$(sha256 ftps-cert.pem)
+FIL_IT_FTPS_PIN=$(openssl x509 -in ftps-cert.pem -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl enc -base64)
 FIL_IT_OTHER_CERT=$STATE/other-cert.pem
+FIL_IT_FTPS_CHAIN_PORT=$FTPS_CHAIN_PORT
+FIL_IT_FTPS_CHAIN_CA=$STATE/ca-cert.pem
 FIL_IT_SFTP_PORT=$SFTP_PORT
 FIL_IT_SFTP_USER=$(whoami)
 FIL_IT_SFTP_KEY=$STATE/client_ed25519

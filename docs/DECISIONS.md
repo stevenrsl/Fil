@@ -1,5 +1,13 @@
 # Décisions
 
+## 2026-12-02 · FTPS : le certificat approuvé est épinglé par sa clé publique
+
+**Décision.** En plus de donner le certificat approuvé à libcurl comme unique autorité (`CURLOPT_CAINFO`, nom non vérifié), [`FTPProvider`](../Sources/Fil/Transfer/FTP/FTPProvider.swift) exige que le serveur présente cette clé-là : `CURLOPT_PINNEDPUBLICKEY` reçoit l'empreinte SHA-256 de son `SubjectPublicKeyInfo` ([`PinnedCertificates.publicKeyPin`](../Sources/Fil/Transfer/Trust/TrustStores.swift), lue dans le PEM par [`SubjectPublicKeyInfo`](../Sources/Fil/Transfer/Trust/TrustStores.swift)). Une clé différente répond `CURLE_SSL_PINNEDPUBKEYNOTMATCH`, traduit en « le certificat a changé », comme avant. Les réglages de sécurité de libcurl (`USE_SSL`, `CAINFO`, `PINNEDPUBLICKEY`, `SSL_VERIFYHOST`) passent par [`CurlHandle.require`](../Sources/Fil/Transfer/FTP/Curl.swift) : un refus arrête la connexion au lieu de l'affaiblir en silence. Un certificat approuvé dont le fichier ne se relit plus empêche la connexion, avec une phrase.
+
+**Pourquoi.** Audit de sécurité du 2026-12-01, constat E1. `CAINFO` seul accepte tout certificat qui *remonte* au certificat approuvé, et le nom n'est pas vérifié : un certificat signé par lui passait (prouvé par `testFTPSPinIsTheApprovedKeyNotAChainOfTrust`, serveur de test signé par une autorité locale). La libcurl de macOS peut aussi se rabattre sur le trousseau du système selon son moteur TLS : un certificat public pour un tout autre domaine aurait pu suffire. L'empreinte de la clé ne dépend d'aucune chaîne.
+
+**Limites connues.** Le serveur qui renouvelle son certificat en gardant sa clé reste accepté, ce qui est souhaitable ; un renouvellement avec une nouvelle clé redemande l'approbation (« Avant / Maintenant »). WebDAV comparait déjà l'empreinte du certificat lui-même dans le défi d'`URLSession`.
+
 ## 2026-12-02 · Un nom venu d'un serveur ne sort jamais du dossier local choisi
 
 **Décision.** Deux barrières, d'après l'audit de sécurité du 2026-12-01 (constat C1, critique).
